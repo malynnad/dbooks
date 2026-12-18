@@ -1,0 +1,4 @@
+# Placeholder for report artwork assets.
+# The original .webp illustrations live in the private development tree and
+# are not shipped in the public repository. Keep this directory so the
+# pubspec.yaml `assets/report/` entry resolves during desktop builds.
