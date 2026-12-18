@@ -249,7 +249,10 @@ Map<String, Object> _validateRecords(Map<String, dynamic> input) {
               BookShelfContentPreferences.tryParse(value) != null,
         'discoveryShelfQuery' =>
           value is String && DiscoveryShelfQuery.tryParse(value) != null,
-        'startPage' => AppStartPage.tryParse(value) != null,
+        // Legacy backups may still carry the removed discovery start page;
+        // it is restored through parseOrDefault as the shelf.
+        'startPage' =>
+          value == 'discovery' || AppStartPage.tryParse(value) != null,
         'shelfSourceFilter' => [
           'all',
           'local',

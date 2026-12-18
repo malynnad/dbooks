@@ -32,23 +32,20 @@ enum BookCollectionMode {
 }
 
 enum AppStartPage {
-  discovery,
   shelf,
   local;
 
   String get label => switch (this) {
-    discovery => '发现',
     shelf => '书架',
     local => '本地',
   };
 
   static AppStartPage? tryParse(Object? value) => switch (value) {
-    'discovery' => discovery,
     'shelf' => shelf,
     'local' => local,
     _ => null,
   };
 
   static AppStartPage parseOrDefault(Object? value) =>
-      tryParse(value) ?? discovery;
+      tryParse(value) ?? shelf;
 }

@@ -9,7 +9,6 @@ import 'dock_layout.dart';
 import 'feature_pages.dart';
 import 'library_state.dart';
 import 'offline_repository.dart';
-import 'reading_statistics_page.dart';
 import 'ui_notifiers.dart';
 
 class MyPage extends StatelessWidget {
@@ -61,18 +60,6 @@ class MyPage extends StatelessWidget {
                   DockLayout.scrollPaddingOf(context),
                 ),
                 children: [
-                  FeatureEntry(
-                    key: const ValueKey('my-statistics'),
-                    title: '统计',
-                    subtitle: '阅读记录、藏书与书签',
-                    icon: CupertinoIcons.chart_bar,
-                    onTap: () => pushNovelPage<void>(
-                      context,
-                      ReadingStatisticsPage(state: state, repository: repository),
-                      reduceMotion: state.reduceMotion,
-                    ),
-                  ),
-                  const SizedBox(height: 14),
                   if (onOpenHistory case final openHistory?)
                     FeatureEntry(
                       key: const ValueKey('my-reading-history'),

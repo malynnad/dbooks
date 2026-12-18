@@ -24,8 +24,6 @@ import 'local_book_batch_page.dart';
 import 'app_interactions.dart';
 import 'author_works_page.dart';
 import 'archive_carousel.dart';
-import 'backup_page.dart';
-import 'haptic_settings_page.dart';
 import 'book_collection_layout.dart';
 import 'book_collection_mode.dart';
 import 'book_shelf_preferences.dart';
@@ -53,7 +51,6 @@ import 'library_search_repository.dart';
 import 'listening/controller.dart';
 import 'listening/models.dart' show hasSpeechText, ListeningPhase;
 import 'listening/widgets.dart';
-import 'listening/custom_tts_page.dart';
 import 'listening/reader_target.dart';
 import 'local_platform.dart';
 import 'local_books.dart';
@@ -101,7 +98,6 @@ import 'reader_reflow.dart';
 import 'reader_turn_motion.dart';
 import 'reader_selection.dart';
 import 'reader_underline.dart';
-import 'reader_dictionary.dart';
 import 'reader_landing_highlight.dart';
 import 'reader_tools.dart';
 import 'reader_status.dart';
@@ -143,24 +139,19 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   late final _navigation = HomeNavigation(widget.state, widget.network);
   late List<int> _visibleTabs;
   final _visitedTabs = <int>{};
-  bool _catalogStarted = false;
   static final _scrollPlatforms = TargetPlatform.values.toSet();
+  // Slot 0 (discovery) has been removed; the 5 controllers still line up
+  // with the page arrays below, which keep a placeholder at index 0.
   late final _tabScrolls = [
-    for (var i = 0; i < _dockItems.length; i++)
-      ScrollController(debugLabel: 'home-tab-$i'),
+    for (var i = 0; i < 5; i++) ScrollController(debugLabel: 'home-tab-$i'),
   ];
   final _searchScroll = ScrollController(debugLabel: 'home-search');
   static const _dockItems = [
-    GlassDockItem(CupertinoIcons.house, '发现'),
     GlassDockItem(CupertinoIcons.book, '书架', symbol: ArchiveSymbol.shelf),
     GlassDockItem(CupertinoIcons.folder, '本地'),
     GlassDockItem(CupertinoIcons.person_crop_circle, '我的'),
     GlassDockItem(CupertinoIcons.settings, '设置'),
   ];
-  late final _catalog = NovelFeedController(
-    widget.repository,
-    initialItems: 60,
-  );
   late final _searchFeed = NovelFeedController(widget.repository, search: true)
     ..searchField = BookSearchField.title;
   LocalBookStore? get _localBooks => widget.repository is OfflineNovelRepository
@@ -235,7 +226,10 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   void initState() {
     super.initState();
     _visibleTabs = _navigation.tabs;
-    _tab = _navigation.destination(widget.state.startPage.index);
+    _tab = _navigation.destination(switch (widget.state.startPage) {
+      AppStartPage.shelf => 1,
+      AppStartPage.local => 2,
+    });
     _visitedTabs.add(_tab);
     _navigation.addListener(_navigationChanged);
     _searchText.addListener(_searchEdited);
@@ -320,21 +314,9 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
               ),
             )
             .toList(growable: false);
-    _ensureCatalog();
-  }
-
-  void _ensureCatalog() {
-    if (_tab != 0 || !_visibleTabs.contains(0)) return;
-    if (!_catalogStarted) {
-      _catalogStarted = true;
-      _catalog.loadInitial();
-    } else if (_catalog.items.isEmpty && _catalog.error != null) {
-      _catalog.retry();
-    }
   }
 
   void _blockedTagsChanged() {
-    _catalog.setBlockedTags(widget.state.blockedTags);
     _searchFeed.setBlockedTags(widget.state.blockedTags);
   }
 
@@ -350,7 +332,6 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     if (_searchOpen && _searchScope == 1) {
       _shelfSearch.refresh();
     }
-    _ensureCatalog();
   }
 
   void _routeChanged(ModalRoute<dynamic>? route) {
@@ -384,7 +365,6 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     _searchExpansion.dispose();
     _searchText.dispose();
     _searchFocus.dispose();
-    _catalog.dispose();
     _searchFeed.dispose();
     _shelfSearch.dispose();
     _localSearch.dispose();
@@ -534,7 +514,6 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
       _tab = index;
       _visitedTabs.add(index);
     });
-    _ensureCatalog();
   }
 
   Widget _tabPlane(int index) {
@@ -800,7 +779,8 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                         onReselected: (slot) =>
                             _scrollTabToTop(_visibleTabs[slot]),
                         items: [
-                          for (final page in _visibleTabs) _dockItems[page],
+                          for (final page in _visibleTabs)
+                            _dockItems[page - 1],
                         ],
                       ),
                     ),
@@ -3069,7 +3049,7 @@ class SettingsPage extends StatelessWidget {
             context,
             id: 'reading',
             title: '阅读与外观',
-            subtitle: '外观模式、主题配色、字体与听书',
+            subtitle: '外观模式、主题配色与字体',
             code: 'SYSTEM / READING',
             icon: CupertinoIcons.textformat,
             options: _readingOptions,
@@ -3083,19 +3063,6 @@ class SettingsPage extends StatelessWidget {
             code: 'SYSTEM / EFFECTS',
             icon: CupertinoIcons.speedometer,
             options: _effectsOptions,
-          ),
-          const SizedBox(height: 14),
-          FeatureEntry(
-            key: const ValueKey('settings-backup'),
-            title: '备份与恢复',
-            subtitle: '导出或恢复阅读进度、书签与偏好',
-            icon: CupertinoIcons.folder,
-            onTap: () => pushNovelPage<void>(
-              context,
-              LibraryBackupPage(state: state),
-              reduceMotion: state.reduceMotion,
-              slot: ('settings', 'backup'),
-            ),
           ),
         ],
       ),
@@ -3152,16 +3119,6 @@ class SettingsPage extends StatelessWidget {
     ContentPanel(
       child: Column(
         children: [
-          _toggleSetting(
-            context,
-            keyName: 'settings-force-portrait',
-            icon: CupertinoIcons.lock_rotation,
-            title: '强制竖屏',
-            description: '仅本 App 固定竖屏，关闭后跟随系统',
-            value: state.forcePortrait,
-            onChanged: state.setForcePortrait,
-          ),
-          const Divider(height: 22),
           _toggleSetting(
             context,
             keyName: 'settings-direct-reading',
@@ -3315,50 +3272,10 @@ class SettingsPage extends StatelessWidget {
               ),
             ),
           ),
-          const Divider(height: 22),
-          JellyTapSurface(
-            key: const ValueKey('settings-dictionaries'),
-            onTap: () => showDictionaryManagementSheet(
-              context: context,
-              reduceMotion: state.reduceMotion,
-            ),
-            child: const Padding(
-              padding: EdgeInsets.symmetric(vertical: 10),
-              child: Row(
-                children: [
-                  ArchiveIcon(CupertinoIcons.book, size: 21),
-                  SizedBox(width: 12),
-                  Expanded(
-                    child: AppText(
-                      '离线词典',
-                      style: TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                  ArchiveIcon(CupertinoIcons.chevron_forward, size: 14),
-                ],
-              ),
-            ),
-          ),
         ],
       ),
     ),
-    if (LocalPlatform.listening) ...[
-      if (ListeningScope.maybeOf(context) case final listening?)
-        if (listening.customSpeech case final settings?) ...[
-          const SizedBox(height: 14),
-          FeatureEntry(
-            title: '自定义语音接口',
-            subtitle: 'Microsoft SSML 兼容服务',
-            icon: CupertinoIcons.waveform,
-            onTap: () => pushNovelPage<void>(
-              context,
-              CustomSpeechPage(settings: settings, controller: listening),
-              reduceMotion: state.reduceMotion,
-            ),
-          ),
-        ],
-      ],
-    ];
+  ];
 
   List<Widget> _effectsOptions(BuildContext context) => [
     sectionHeader(context, '显示流畅度', ''),
@@ -3463,32 +3380,6 @@ class SettingsPage extends StatelessWidget {
               ],
             ),
           ),
-        ],
-      ),
-    ),
-    const SizedBox(height: 24),
-    sectionHeader(context, '触感反馈', ''),
-    const SizedBox(height: 14),
-    ContentPanel(
-      key: const ValueKey('settings-haptics'),
-      onTap: () => pushNovelPage<void>(
-        context,
-        HapticSettingsPage(state: state),
-        reduceMotion: state.reduceMotion,
-      ),
-      child: Row(
-        children: [
-          const ArchiveIcon(CupertinoIcons.waveform, size: 21),
-          const SizedBox(width: 12),
-          const Expanded(
-            child: AppText(
-              '振动反馈',
-              style: TextStyle(fontWeight: FontWeight.w600),
-            ),
-          ),
-          AppText(state.haptics.enabled ? '已开启' : '已关闭'),
-          const SizedBox(width: 10),
-          const ArchiveIcon(CupertinoIcons.chevron_right, size: 14),
         ],
       ),
     ),
@@ -8682,32 +8573,6 @@ class _ReaderPageState extends State<ReaderPage>
     }
   }
 
-  Future<void> _lookupQuote(ReaderQuoteSelection selected) async {
-    final text = selected.text.trim();
-    if (text.isEmpty) return;
-    _selection.clear();
-    _cancelExitRequest();
-    _stopAutoScroll();
-    _suspendListeningFollow();
-    try {
-      final launcher = widget.dictionaryLauncher;
-      if (launcher != null) {
-        if (!await launcher(text) && mounted) {
-          showNovelFeedback(context, '词典暂时无法打开，请重试');
-        }
-      } else {
-        await showReaderDictionarySheet(
-          context: context,
-          word: text,
-          reduceMotion: widget.state.reduceMotion,
-          surfaceWrapper: _readerSurface,
-        );
-      }
-    } catch (_) {
-      if (mounted) showNovelFeedback(context, '词典暂时无法打开，请重试');
-    }
-  }
-
   Future<void> _volumeIllustrations() async {
     _cancelExitRequest();
     _selection.clear();
@@ -9237,15 +9102,6 @@ class _ReaderPageState extends State<ReaderPage>
                               ),
                             ),
                           ),
-                        ),
-                      ),
-                      SizedBox(
-                        width: 46,
-                        child: GlassIconButton(
-                          key: const ValueKey('reader-listening-entry'),
-                          icon: CupertinoIcons.headphones,
-                          label: '听书',
-                          onPressed: _listening == null ? null : _listen,
                         ),
                       ),
                     ],
@@ -9943,7 +9799,6 @@ class _ReaderPageState extends State<ReaderPage>
                           controller: _selection,
                           vertical: _readerMode == ReaderMode.vertical,
                           onBookmark: _saveQuote,
-                          onDictionary: _lookupQuote,
                           onIllustrations: _volumeIllustrations,
                           onSelect: () {
                             _stopAutoScroll();

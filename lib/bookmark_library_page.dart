@@ -6,7 +6,6 @@ import 'app_haptics.dart';
 import 'app_interactions.dart';
 import 'app_ui.dart';
 import 'app_search_field.dart';
-import 'bookmark_pdf_export.dart';
 import 'catalog.dart';
 import 'feature_pages.dart';
 import 'library_state.dart';
@@ -537,21 +536,6 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage>
                                       ),
                                       if (showActions) ...[
                                         const SizedBox(height: 14),
-                                        GlassTextButton(
-                                          key: ValueKey(
-                                            'bookmark-export-$row',
-                                          ),
-                                          onPressed: () => exportBookmarksPdf(
-                                            context,
-                                            state: widget.state,
-                                            novelId: row,
-                                            novel: book,
-                                          ),
-                                          child: AppText(
-                                            '导出本书书签 PDF（${marks.length} 条）',
-                                          ),
-                                        ),
-                                        const SizedBox(height: 4),
                                         _HoldToDeleteButton(
                                           key: ValueKey(
                                             'bookmark-delete-$row',
