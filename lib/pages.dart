@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show File;
 import 'dart:math' as math;
 
 import 'package:flutter/cupertino.dart';
@@ -64,6 +65,8 @@ import 'native_effects.dart' show NativeGlassGroup;
 import 'network_status.dart';
 import 'novel_feed_controller.dart';
 import 'offline_repository.dart';
+import 'epub_reader_page.dart';
+import 'pdf_reader_page.dart';
 import 'offline_widgets.dart';
 import 'low_performance_page.dart';
 import 'frame_rate_settings.dart';
@@ -1547,6 +1550,33 @@ void openDetail(
   bool forceDetails = false,
   ReadingEntry entry = ReadingEntry.discovery,
 }) {
+  if (repository is OfflineNovelRepository && !forceDetails) {
+    final local = repository.local;
+    final pdf = local?.pdfPath(novel.id);
+    if (local != null && pdf != null && File(pdf).existsSync()) {
+      unawaited(
+        pushNovelPage<void>(
+          context,
+          PdfReaderPage(novel: novel, state: state, path: pdf),
+          reduceMotion: state.reduceMotion,
+          slot: ('pdf-reader', novel.id),
+        ),
+      );
+      return;
+    }
+    final epub = local?.nativeEpubPath(novel.id);
+    if (local != null && epub != null && File(epub).existsSync()) {
+      unawaited(
+        pushNovelPage<void>(
+          context,
+          EpubReaderPage(novel: novel, state: state, path: epub),
+          reduceMotion: state.reduceMotion,
+          slot: ('epub-reader', novel.id),
+        ),
+      );
+      return;
+    }
+  }
   if (state.directReadingOn(entry) && !forceDetails) {
     unawaited(
       pushNovelPage<void>(

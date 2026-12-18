@@ -37,6 +37,7 @@ import 'local_document_input.dart';
 import 'local_markup_decode.dart';
 import 'local_epub_markup.dart';
 import 'local_import_options.dart';
+import 'local_platform.dart';
 import 'reader_content.dart' show readerIllustrationUrl;
 import 'reader_rich_content.dart';
 import 'reader_block_spacing.dart';
@@ -220,16 +221,159 @@ ImportedBook parseLocalBook(
 
 void _validateInput(String name, int size) {
   if (size <= 0) throw const FormatException('文件为空，请重新下载原书');
-  if (name.toLowerCase().endsWith('.pdf')) {
-    throw const FormatException('当前构建暂不支持 PDF，请转换为 EPUB 或 TXT 后导入');
+  final lower = name.toLowerCase();
+  if (lower.endsWith('.pdf')) {
+    // PDF keeps its original file and is rendered on demand by the native
+    // viewer; no conversion pass runs at import time.
+    if (size > localBookByteLimit(name)) {
+      throw FormatException(localBookSizeMessage(name));
+    }
+    return;
   }
   if (!RegExp(r'\.(txt|epub|mobi|azw|azw3|prc)$', caseSensitive: false)
       .hasMatch(name)) {
-    throw const FormatException('当前构建支持 TXT、EPUB、MOBI、AZW、AZW3、PRC 格式');
+    throw const FormatException('当前构建支持 TXT、EPUB、PDF、MOBI、AZW、AZW3、PRC 格式');
   }
   if (size > localBookByteLimit(name)) {
     throw FormatException(localBookSizeMessage(name));
   }
+}
+
+class _QuickEpubMeta {
+  const _QuickEpubMeta(this.title, this.author, this.coverExt, this.coverBytes);
+  final String title, author;
+  final String? coverExt;
+  final Uint8List? coverBytes;
+}
+
+/// Reads only container.xml, the package document and the cover image.
+/// Chapter markup is rendered by WebView2 later, so nothing else is parsed.
+_QuickEpubMeta _readQuickEpubMeta(Archive archive) {
+  final files = <String, ArchiveFile>{
+    for (final f in archive)
+      if (f.isFile) f.name: f,
+  };
+  String? read(String path, {int limit = 8 * 1024 * 1024}) {
+    final file = files[path];
+    if (file == null || file.size > limit) return null;
+    try {
+      return decodeLocalMarkup(readLocalBookArchiveEntry(file));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Uri baseUri(String base) => Uri(
+    scheme: 'https',
+    host: 'local',
+    pathSegments: ['', if (base.isNotEmpty) ...base.split('/')],
+  );
+  String resolve(String base, String href) {
+    final cleaned = href
+        .replaceAll(RegExp(r'^[\x00-\x20]+|[\x00-\x20]+$'), '')
+        .replaceAll(RegExp(r'[\t\n\r]'), '');
+    final uri = baseUri(base).resolve(cleaned);
+    if (uri.scheme != 'https' || uri.host != 'local') {
+      throw const FormatException('EPUB 引用了外部资源');
+    }
+    return Uri.decodeComponent(uri.path.substring(1));
+  }
+
+  final containerSource = read('META-INF/container.xml');
+  if (containerSource == null) {
+    throw const FormatException('EPUB 缺少书籍索引，请重新获取完整原书');
+  }
+  final XmlDocument container;
+  try {
+    container = XmlDocument.parse(containerSource);
+  } catch (_) {
+    throw const FormatException('EPUB 书籍索引损坏，请重新获取完整原书');
+  }
+  final packageReference = container.descendants
+      .whereType<XmlElement>()
+      .where((e) => e.name.local == 'rootfile')
+      .firstOrNull
+      ?.getAttribute('full-path');
+  if (packageReference == null || packageReference.trim().isEmpty) {
+    throw const FormatException('EPUB 缺少书籍索引，请重新获取完整原书');
+  }
+  final opfPath = resolve('', packageReference);
+  final opfSource = read(opfPath, limit: 16 * 1024 * 1024);
+  if (opfSource == null) {
+    throw const FormatException('EPUB 缺少书籍信息，请重新获取完整原书');
+  }
+  final XmlDocument package;
+  try {
+    package = XmlDocument.parse(opfSource);
+  } catch (_) {
+    throw const FormatException('EPUB 书籍信息损坏，请重新获取完整原书');
+  }
+  final elements = package.descendants.whereType<XmlElement>().toList();
+  String field(String name) =>
+      elements
+          .where((e) => e.name.local == name)
+          .firstOrNull
+          ?.innerText
+          .trim() ??
+      '';
+  final title = field('title');
+  final author = field('creator');
+  final items = <String, ({String path, String props})>{};
+  for (final item in elements.where((e) => e.name.local == 'item')) {
+    final id = item.getAttribute('id'), href = item.getAttribute('href');
+    if (id == null || href == null) continue;
+    try {
+      items[id] = (
+        path: resolve(opfPath, href),
+        props: item.getAttribute('properties') ?? '',
+      );
+    } on FormatException {
+      // Optional remote asset: irrelevant for metadata and the local cover.
+    }
+  }
+  String? coverPath;
+  final metaCover = elements
+      .where(
+        (e) =>
+            e.name.local == 'meta' &&
+            (e.getAttribute('name') ?? '').toLowerCase() == 'cover',
+      )
+      .firstOrNull
+      ?.getAttribute('content');
+  if (metaCover != null) coverPath = items[metaCover]?.path;
+  coverPath ??= items.values
+      .where((item) => item.props.split(RegExp(r'\s+')).contains('cover-image'))
+      .firstOrNull
+      ?.path;
+  if (coverPath != null) {
+    final lower = coverPath.toLowerCase();
+    final ext = lower.endsWith('.jpg') || lower.endsWith('.jpeg')
+        ? 'jpg'
+        : lower.endsWith('.png')
+        ? 'png'
+        : lower.endsWith('.webp')
+        ? 'webp'
+        : lower.endsWith('.gif')
+        ? 'gif'
+        : null;
+    final file = files[coverPath];
+    if (ext != null &&
+        file != null &&
+        file.size > 0 &&
+        file.size <= 8 * 1024 * 1024) {
+      try {
+        return _QuickEpubMeta(
+          title,
+          author,
+          ext,
+          readLocalBookArchiveEntry(file),
+        );
+      } catch (_) {
+        // A broken cover never blocks importing the book itself.
+      }
+    }
+  }
+  return _QuickEpubMeta(title, author, null, null);
 }
 
 Novel _novel(
@@ -240,8 +384,7 @@ Novel _novel(
   String? cover,
   BookNavigation? navigation,
   String summary = '已保存到本地书库，可离线阅读。',
-}) => Novel(
-  id: id,
+}) => Novel(  id: id,
   title: _metadataText(title),
   author: author.isEmpty ? '本地书籍' : _metadataText(author),
   genre: '本地导入',
@@ -1503,8 +1646,13 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
       localBookIdStart |
       (int.parse(digest.substring(0, 8), radix: 16) & 0x1fffffff);
   final suppliedOptions = (job.optionsById[id] ?? job.options).effective;
-  final isEpub = job.name.toLowerCase().endsWith('.epub');
-  final isText = job.name.toLowerCase().endsWith('.txt');
+  final lowerName = job.name.toLowerCase();
+  final isPdf = lowerName.endsWith('.pdf');
+  final isEpub = lowerName.endsWith('.epub');
+  final isText = lowerName.endsWith('.txt');
+  // Windows renders EPUB natively in WebView2; Android/iOS keep the text
+  // conversion pipeline untouched.
+  final isNativeEpub = isEpub && LocalPlatform.windows;
   final direct = job.linkedOriginal?['direct'] == true;
   if (direct && !job.freshOriginal && job.linkedOriginal!['digest'] != digest) {
     throw const FormatException('原文件已变化，请重新选择原文件');
@@ -1541,7 +1689,64 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
   try {
     final media = <String, String>{};
     late ImportedBook parsed;
-    if (isEpub) {
+    if (isPdf) {
+      // Keep the original PDF only. The native reader opens
+      // `<local dir>/<id>/original` directly, so import is a plain file copy
+      // with no page rendering and no in-memory conversion.
+      final baseName = job.name
+          .replaceAll('\\', '/')
+          .split('/')
+          .last
+          .replaceFirst(RegExp(r'\.pdf$', caseSensitive: false), '');
+      parsed = ImportedBook(
+        _novel(
+          id,
+          baseName,
+          '',
+          const [NovelChapter('PDF', '', id: 1)],
+          summary: '本地 PDF 原文件，使用内置 PDF 阅读器打开。',
+        ),
+        digest,
+        const [],
+        const {},
+      );
+    } else if (isNativeEpub) {
+      // Keep the original EPUB only. The native WebView2 reader opens
+      // `<local dir>/<id>/original`, so import skips all chapter parsing and
+      // only reads OPF metadata plus the cover image.
+      buffer = document?.open();
+      final stream = buffer?.stream ?? InputMemoryStream(job.input!.bytes);
+      final archive = readLocalBookArchive(
+        stream,
+        maxSize: 1024 * 1024 * 1024,
+      );
+      final meta = _readQuickEpubMeta(archive);
+      final baseName = job.name
+          .replaceAll('\\', '/')
+          .split('/')
+          .last
+          .replaceFirst(RegExp(r'\.epub$', caseSensitive: false), '');
+      String? coverName;
+      if (meta.coverBytes != null && meta.coverExt != null) {
+        coverName = 'cover.${meta.coverExt}';
+        File(
+          '${staging.path}/$coverName',
+        ).writeAsBytesSync(meta.coverBytes!);
+      }
+      parsed = ImportedBook(
+        _novel(
+          id,
+          meta.title.isEmpty ? baseName : meta.title,
+          meta.author,
+          const [NovelChapter('EPUB', '', id: 1)],
+          cover: coverName == null ? null : 'wenku-local://$id/$coverName',
+          summary: '本地 EPUB 原文件，使用内置网页引擎阅读。',
+        ),
+        digest,
+        const [],
+        const {},
+      );
+    } else if (isEpub) {
       buffer = document?.open();
       final verifiedImages = <String>{};
       final stream = buffer?.stream ?? InputMemoryStream(job.input!.bytes);
@@ -1649,13 +1854,15 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
             },
         ],
       'encoding': text == null && job.decodedPath == null ? 'utf8' : 'decoded',
-      'parser': options.inlineEpubImages ? 3 : 2,
+      if (isPdf) 'format': 'pdf',
+      if (isNativeEpub) 'format': 'epub-native',
+      'parser': isPdf ? 4 : (options.inlineEpubImages ? 3 : 2),
       'imageSizing': 1,
-      if (isEpub) 'richText': 2,
-      if (isEpub) 'epubNavigation': 1,
-      if (isEpub) 'publisherSpacing': 1,
-      if (isEpub) 'publisherLanguages': epubPublisherLanguageVersion,
-      if (isEpub) 'epubMarkup': epubMarkupVersion,
+      if (isEpub && !isNativeEpub) 'richText': 2,
+      if (isEpub && !isNativeEpub) 'epubNavigation': 1,
+      if (isEpub && !isNativeEpub) 'publisherSpacing': 1,
+      if (isEpub && !isNativeEpub) 'publisherLanguages': epubPublisherLanguageVersion,
+      if (isEpub && !isNativeEpub) 'epubMarkup': epubMarkupVersion,
       'importedAt': DateTime.now().millisecondsSinceEpoch,
       if (!options.isDefault) 'importOptions': options.toJson(),
       if (parsed.seriesHint != null) 'seriesHint': parsed.seriesHint!.toJson(),
@@ -2046,6 +2253,25 @@ class LocalBookStore extends ChangeNotifier
   Novel? book(int id) {
     final value = _seriesBooks[id] ?? _books[id];
     return value == null ? null : _withCover(value);
+  }
+
+  /// Whether this local book is a PDF kept as its original file.
+  bool isPdfBook(int id) => _sources[id]?['format'] == 'pdf';
+
+  /// Path of the stored original PDF, or null when [id] is not a PDF book.
+  String? pdfPath(int id) {
+    if (!isPdfBook(id)) return null;
+    return '${directory.path}/$id/original';
+  }
+
+  /// Whether this local book is an EPUB kept as its original file for the
+  /// Windows WebView2 reader.
+  bool isNativeEpubBook(int id) => _sources[id]?['format'] == 'epub-native';
+
+  /// Path of the stored original EPUB for native reading, or null.
+  String? nativeEpubPath(int id) {
+    if (!isNativeEpubBook(id)) return null;
+    return '${directory.path}/$id/original';
   }
 
   Novel _withCover(Novel source) {

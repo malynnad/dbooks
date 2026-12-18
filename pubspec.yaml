@@ -102,6 +102,7 @@ flutter:
     - assets/branding/app-icon.png
     - assets/report/
     - assets/reading_art/
+    - assets/epub_reader/
     - assets/fonts/OFL-BarlowCondensed.txt
     - assets/fonts/OFL-NotoSerifSC.txt
     - assets/fonts/OFL-SourceHanSerif.txt

@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'book_import_limits.dart';
 import 'local_platform.dart';
-import 'pdf_desktop_import.dart';
 import 'portable_book_prepare.dart';
 
 class BookDocumentSelection {
@@ -443,15 +442,6 @@ class BookDocuments {
       failure = error;
       failureStack = stack;
     }
-    if (LocalPlatform.windows) {
-      // Generated PDF EPUBs live in throwaway temp dirs; remove them once the
-      // importer has copied what it needs.
-      for (final path in selections.map((b) => b.path).whereType<String>()) {
-        if (path.contains('wenku-pdf-')) {
-          await disposePdfImport(path);
-        }
-      }
-    }
     if (!LocalPlatform.windows) {
       try {
         await channel.invokeMethod<void>('releaseBooks', {
@@ -483,32 +473,10 @@ class BookDocuments {
   ) async {
     if (book.error != null ||
         book.path == null && book.reference == null ||
-        RegExp(r'\.(txt|epub)$', caseSensitive: false).hasMatch(book.name)) {
+        RegExp(r'\.(txt|epub|pdf)$', caseSensitive: false).hasMatch(book.name)) {
+      // PDF passes through untouched: the library stores the original file and
+      // the native PDF reader renders pages on demand.
       return [book];
-    }
-    // Windows has no native PDF engine. Render the PDF into a minimal image
-    // EPUB and let the regular EPUB importer handle it, preserving the exact
-    // page layout and reusing the existing reader/navigation/progress.
-    if (LocalPlatform.windows &&
-        RegExp(r'\.pdf$', caseSensitive: false).hasMatch(book.name) &&
-        book.path != null) {
-      try {
-        final epubPath = await renderPdfToEpub(
-          book.path!,
-          title: book.name.replaceFirst(RegExp(r'\.pdf$', caseSensitive: false), ''),
-        );
-        final epubName = book.name.replaceFirst(
-          RegExp(r'\.pdf$', caseSensitive: false),
-          '.epub',
-        );
-        return [BookDocumentSelection(name: epubName, path: epubPath)];
-      } on FormatException catch (error) {
-        return [BookDocumentSelection(name: book.name, error: error.message)];
-      } catch (error) {
-        return [
-          BookDocumentSelection(name: book.name, error: 'PDF 解析失败：$error'),
-        ];
-      }
     }
     try {
       final portableFormat =

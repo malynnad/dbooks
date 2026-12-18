@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'app_interactions.dart';
 import 'app_ui.dart';
@@ -194,6 +197,19 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
   List<Novel>? _membershipBooks;
   List<Novel>? _shelfBooks;
   Map<String, String>? _shelfCategories;
+
+  // Desktop shelf mode: left 3D shelf + right book list sharing one focus.
+  static const double _desktopRowExtent = 96;
+  final _shelfController = ArchiveShelfController();
+  final _desktopListScroll = ScrollController(
+    debugLabel: 'desktop-book-list',
+  );
+  final _desktopListFocus = FocusNode(debugLabel: 'desktop-book-list');
+  int _desktopFocus = 0;
+  double _desktopListViewport = 0;
+  double _desktopWheelAccum = 0;
+  List<Novel> _desktopBooks = const [];
+  Object? _desktopSignature;
 
   void _invalidateBooks() {
     _visibleBooks = null;
@@ -814,7 +830,18 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     }
   }
 
-  String _gridProgress(Novel book) => !widget.state.hasRead(book.id)
+  String _gridProgress(Novel book) {
+    if (widget.books.isPdfBook(book.id) ||
+        widget.books.isNativeEpubBook(book.id)) {
+      final position = widget.state.positionFor(book.id);
+      if (!widget.state.hasRead(book.id) || position == null) return '未读';
+      final percent = (position.fraction * 100).clamp(0.0, 100.0).round();
+      return percent >= 99 ? '已读完' : '已读 $percent%';
+    }
+    return _gridProgressForText(book);
+  }
+
+  String _gridProgressForText(Novel book) => !widget.state.hasRead(book.id)
       ? '未读'
       : widget.state.finishedReading(book)
       ? '已读完'
@@ -836,10 +863,535 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     _bookChanges.removeListener(_invalidateBooks);
     _organization?.removeListener(_invalidateBooks);
     if (widget.cloudSettings == null) _cloudSources.dispose();
+    _desktopListScroll.dispose();
+    _desktopListFocus.dispose();
     _search.dispose();
     _gridViewport.dispose();
     _searchFocus.dispose();
     super.dispose();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Desktop split layout: 3D shelf on the left, controlled book list on the
+  // right. Mouse wheel / arrow keys move the focused book one row at a time;
+  // the list scrolls to follow the focus and clamps at its ends, so no empty
+  // band is exposed above the first book or below the last one. Settling the
+  // shelf directly moves the list to the same book.
+  // ---------------------------------------------------------------------------
+
+  /// Wheel-to-row threshold: one mouse notch moves one book.
+  static const double _desktopWheelStep = 64;
+
+  void _onDesktopListPointerSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent) return;
+    final dy = event.scrollDelta.dy;
+    if (dy == 0) return;
+    _desktopWheelAccum += dy;
+    final steps = (_desktopWheelAccum / _desktopWheelStep).truncate();
+    if (steps == 0) return;
+    _desktopWheelAccum -= steps * _desktopWheelStep;
+    final books = _desktopBooks;
+    if (books.isEmpty) return;
+    final next = (_desktopFocus + steps).clamp(0, books.length - 1);
+    if (next != _desktopFocus) _desktopFocusBook(next);
+  }
+
+  Future<void> _desktopCenterList(int index, {bool animate = true}) async {
+    if (!_desktopListScroll.hasClients) return;
+    final viewport = _desktopListViewport;
+    if (viewport <= 0) return;
+    // Centre the focused row when there is room; otherwise clamp to the
+    // scrollable range so the list never shows padding at either end.
+    final target = (index * _desktopRowExtent +
+            _desktopRowExtent / 2 -
+            viewport / 2)
+        .clamp(0.0, _desktopListScroll.position.maxScrollExtent);
+    if ((_desktopListScroll.offset - target).abs() < .5) return;
+    if (animate && !widget.state.reduceMotion) {
+      await _desktopListScroll.animateTo(
+        target,
+        duration: const Duration(milliseconds: 220),
+        curve: NovelMotion.ease,
+      );
+    } else {
+      _desktopListScroll.jumpTo(target);
+    }
+  }
+
+  void _desktopFocusBook(int index) {
+    final books = _desktopBooks;
+    if (books.isEmpty) return;
+    final next = index.clamp(0, books.length - 1);
+    if (next == _desktopFocus) {
+      unawaited(_desktopCenterList(next, animate: false));
+      return;
+    }
+    setState(() => _desktopFocus = next);
+    _shelfController.focusBook(next, animate: true);
+    unawaited(_desktopCenterList(next));
+  }
+
+  void _onShelfSettled(int index) {
+    final books = _desktopBooks;
+    if (books.isEmpty) return;
+    final next = index.clamp(0, books.length - 1);
+    if (next == _desktopFocus) return;
+    setState(() => _desktopFocus = next);
+    unawaited(_desktopCenterList(next));
+  }
+
+  void _desktopTapRow(int index, Novel book, Object heroTag) {
+    if (index == _desktopFocus) {
+      _open(book, heroTag);
+      return;
+    }
+    _desktopFocusBook(index);
+  }
+
+  KeyEventResult _onDesktopListKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowDown) {
+      _desktopFocusBook(_desktopFocus + 1);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowUp) {
+      _desktopFocusBook(_desktopFocus - 1);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter) {
+      final books = _desktopBooks;
+      if (books.isEmpty) return KeyEventResult.handled;
+      final book = books[_desktopFocus.clamp(0, books.length - 1)];
+      _open(book, ValueKey('desktop-cover-${book.id}'));
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  /// Width for the shelf given the pane height left for the shelf itself.
+  ///
+  /// The shelf's laid-out row is about `.816 * width + 113.4` tall, but the
+  /// books only occupy its middle: roughly 103px of headroom above the
+  /// focused book and 60px of floor margin below it. Letting the row extend
+  /// ~110px past the pane (centred and clipped) spends that empty margin on
+  /// book scale, so the shelf fills the tall left column instead of sitting
+  /// small in the middle of it.
+  double _desktopShelfWidthForHeight(double maxHeight) {
+    return ((maxHeight - 3.4) / .816).clamp(280.0, 760.0).toDouble();
+  }
+
+  Widget _desktopBookRow(
+    BuildContext context,
+    List<Novel> books,
+    int index,
+  ) {
+    final book = books[index];
+    final focused = index == _desktopFocus;
+    final colors = Theme.of(context).colorScheme;
+    final tag = ValueKey('desktop-cover-${book.id}');
+    final progress = _gridProgress(book);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      child: JellyTapSurface(
+        key: ValueKey('desktop-book-row-${book.id}'),
+        onTap: () => _desktopTapRow(index, book, tag),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOut,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            color: focused
+                ? colors.primary.withValues(alpha: .10)
+                : Colors.transparent,
+            border: Border.all(
+              color: focused
+                  ? colors.primary.withValues(alpha: .32)
+                  : colors.outlineVariant.withValues(alpha: .18),
+            ),
+          ),
+          child: Row(
+            children: [
+              NovelCover(book, width: 40, height: 54, heroTag: tag),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    AppText(
+                      book.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: focused ? FontWeight.w700 : FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    AppText(
+                      '${LocalLibraryPreferences.authorName(book.author)} · $progress',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: focused
+                            ? colors.primary
+                            : colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 2),
+              GlassIconButton(
+                key: ValueKey('desktop-book-menu-${book.id}'),
+                icon: CupertinoIcons.ellipsis,
+                label: '整理 ${book.title}',
+                liveGlass: false,
+                transparent: true,
+                onPressed: () => _bookMenu(book),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _desktopShelfCaption(
+    BuildContext context,
+    List<Novel> books,
+  ) {
+    if (books.isEmpty) return const SizedBox.shrink();
+    final index = _desktopFocus.clamp(0, books.length - 1);
+    final book = books[index];
+    final read = widget.state.hasRead(book.id);
+    final finished = widget.state.finishedReading(book);
+    final colors = Theme.of(context).colorScheme;
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ArchiveCode(
+                '${(index + 1).toString().padLeft(2, '0')} / ${books.length.toString().padLeft(2, '0')}',
+              ),
+              const SizedBox(height: 6),
+              AppText(
+                book.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 4),
+              AppText(
+                '${LocalLibraryPreferences.authorName(book.author)} · ${_gridProgress(book)}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 16),
+        GlassPillButton(
+          key: const ValueKey('desktop-shelf-open'),
+          icon: finished
+              ? CupertinoIcons.arrow_up_right
+              : CupertinoIcons.play_fill,
+          label: read ? '继续阅读' : '开始阅读',
+          onPressed: () =>
+              _open(book, ValueKey('desktop-cover-${book.id}')),
+        ),
+      ],
+    );
+  }
+
+  Widget _desktopShelfPane(BuildContext context, List<Novel> books) {
+    final index = books.isEmpty
+        ? 0
+        : _desktopFocus.clamp(0, books.length - 1);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const captionHeight = 88.0;
+        final maxShelfHeight = math.max(
+          200.0,
+          constraints.maxHeight - captionHeight,
+        );
+        final maxWidth = math.max(280.0, constraints.maxWidth - 40);
+        final width = _desktopShelfWidthForHeight(maxShelfHeight)
+            .clamp(280.0, maxWidth)
+            .toDouble();
+        return Column(
+          children: [
+            Expanded(
+              child: ClipRect(
+                child: OverflowBox(
+                  alignment: Alignment.center,
+                  minWidth: width,
+                  maxWidth: width,
+                  minHeight: 0,
+                  maxHeight: 2000,
+                  child: SizedBox(
+                    width: width,
+                    child: ArchiveFileCarousel(
+                      key: ValueKey(('desktop-shelf', _desktopSignature)),
+                      books: books,
+                      initialIndex: index,
+                      repeatFill: false,
+                      showChrome: false,
+                      library: widget.state,
+                      entry: ReadingEntry.local,
+                      reduceMotion: widget.state.reduceMotion,
+                      animateEntrance: true,
+                      controller: _shelfController,
+                      onFocusSettled: _onShelfSettled,
+                      onOpen: _open,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 4, 24, 6),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: math.max(width, 420.0),
+                  ),
+                  child: _desktopShelfCaption(context, books),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _desktopListPane(BuildContext context, List<Novel> books) {
+    final colors = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 10, 18, 6),
+          child: Row(
+            children: [
+              const Expanded(
+                child: AppText(
+                  '图书列表',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              AppText(
+                '${books.length} 本 · ↑↓ 切换',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final viewport = constraints.maxHeight;
+              if ((viewport - _desktopListViewport).abs() > .5) {
+                _desktopListViewport = viewport;
+                if (books.isNotEmpty && _desktopFocus > 0) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) {
+                      unawaited(
+                        _desktopCenterList(_desktopFocus, animate: false),
+                      );
+                    }
+                  });
+                }
+              } else {
+                _desktopListViewport = viewport;
+              }
+              return Listener(
+                onPointerSignal: _onDesktopListPointerSignal,
+                child: Focus(
+                  focusNode: _desktopListFocus,
+                  onKeyEvent: _onDesktopListKey,
+                  child: ListView.builder(
+                    key: ValueKey(('desktop-book-list', _desktopSignature)),
+                    controller: _desktopListScroll,
+                    physics: const NeverScrollableScrollPhysics(),
+                    padding: EdgeInsets.zero,
+                    itemExtent: _desktopRowExtent,
+                    itemCount: books.length,
+                    itemBuilder: (context, index) =>
+                        _desktopBookRow(context, books, index),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _desktopSplit(
+    BuildContext context,
+    LocalLibraryPreferences? organization,
+    List<Novel> books,
+  ) {
+    _desktopBooks = books;
+    final signature = (
+      organization?.selected,
+      organization?.readingFilter,
+      organization?.sort,
+      _search.text,
+    );
+    if (_desktopSignature != signature) {
+      _desktopSignature = signature;
+      _desktopFocus = 0;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _desktopListScroll.hasClients) {
+          _desktopListScroll.jumpTo(0);
+        }
+      });
+    }
+    _desktopFocus = books.isEmpty
+        ? 0
+        : _desktopFocus.clamp(0, books.length - 1);
+    final colors = Theme.of(context).colorScheme;
+    final topPadding = MediaQuery.paddingOf(context).top + 12;
+    final bottomReserve =
+        DockLayout.bottomPaddingOf(context) +
+        DockLayout.heightOf(context) +
+        8;
+    final header = Padding(
+      padding: EdgeInsets.fromLTRB(24, topPadding, 24, 0),
+      child: Row(
+        children: [
+          const Expanded(
+            child: ArchiveMasthead(
+              title: '书架',
+              code: '02 / PERSONAL ARCHIVE',
+            ),
+          ),
+          GlassIconButton(
+            key: const ValueKey('desktop-shelf-search'),
+            icon: _searchOpen ? CupertinoIcons.xmark : CupertinoIcons.search,
+            label: '搜索书架',
+            onPressed: _toggleSearch,
+          ),
+          GlassMenuAnchor(
+            child: Builder(
+              builder: (anchor) => GlassIconButton(
+                key: const ValueKey('desktop-import-book'),
+                icon: CupertinoIcons.arrow_down_doc,
+                label: '本地书籍操作',
+                onPressed: _controller.importMenu == null
+                    ? null
+                    : () => _controller.importMenu!(anchor),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (organization == null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          header,
+          const Expanded(
+            child: Center(
+              child: BookCollectionSkeleton(
+                rows: 2,
+                grid: false,
+                gridDensity: BookGridDensity.auto(),
+                label: '正在整理本地书库',
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+    final category =
+        organization.nameOf(organization.selected) ?? '全部书籍';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        header,
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 8, 24, 2),
+          child: _localToolbarPaint(
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                LibraryToolbar(
+                  key: const ValueKey('desktop-library-toolbar'),
+                  category: category,
+                  count: books.length,
+                  onCategory: _categories,
+                  onOptions: _filters,
+                  categoryKey: const ValueKey('local-category'),
+                  optionsKey: const ValueKey('local-filter'),
+                  activeFilters: organization.readingFilter == 'all' ? 0 : 1,
+                ),
+                _searchField(),
+              ],
+            ),
+          ),
+        ),
+        Expanded(
+          child: Padding(
+            padding: EdgeInsets.only(bottom: bottomReserve),
+            child: books.isEmpty
+                ? Center(
+                    child: AppText(
+                      widget.books.books.isEmpty
+                          ? '还没有本地书籍，点击右上角导入按钮添加。'
+                          : '没有符合条件的书籍，换个分类或关键词试试。',
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  )
+                : Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(child: _desktopShelfPane(context, books)),
+                      Container(
+                        width: 1,
+                        margin: const EdgeInsets.symmetric(vertical: 8),
+                        color: colors.outlineVariant.withValues(alpha: .35),
+                      ),
+                      SizedBox(
+                        width: (MediaQuery.sizeOf(context).width * .32).clamp(
+                          330.0,
+                          440.0,
+                        ),
+                        child: _desktopListPane(context, books),
+                      ),
+                    ],
+                  ),
+          ),
+        ),
+      ],
+    );
   }
 
   Widget _header(BuildContext context) =>
@@ -906,87 +1458,9 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
             // A carousel is a featured view, not a replacement for the index.
             // Every filtered book remains reachable in the same complete list.
             final rows = books;
-            // 书架页不带页面框架：不滚动，直接将立体书架铺满可用高度。
+            // Windows 桌面书架：左立体书架、右图书列表，焦点联动。
             if (isShelfOnly) {
-              final shelfBooks = featured
-                  .take(
-                    organization?.shelfPreferences.featuredCount(
-                          featured.length,
-                        ) ??
-                        0,
-                  )
-                  .toList();
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      24,
-                      MediaQuery.paddingOf(context).top + 12,
-                      24,
-                      4,
-                    ),
-                    child: organization == null
-                        ? const BookCollectionSkeleton(
-                            rows: 2,
-                            grid: false,
-                            gridDensity: BookGridDensity.auto(),
-                            label: '正在整理本地书库',
-                          )
-                        : _shelfToolbar(organization, featured.length),
-                  ),
-                  Expanded(
-                    child: Padding(
-                      // 书架页贴住导航条：留出导航条本身的高度即可，
-                      // 不再叠加列表页所需的滚动余量，书名与书架随之下移。
-                      padding: EdgeInsets.only(
-                        bottom:
-                            DockLayout.bottomPaddingOf(context) +
-                            DockLayout.heightOf(context) -
-                            12,
-                      ),
-                      child: SingleChildScrollView(
-                        reverse: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        child: Center(
-                        child: shelfBooks.isEmpty
-                            ? AppText(
-                                featured.isEmpty
-                                    ? '立体书架暂无符合条件的书籍'
-                                    : '当前范围共 ${featured.length} 本，达到 ${organization?.shelfPreferences.minimumBooks ?? 1} 本时显示立体书架。',
-                                style: const TextStyle(fontSize: 13),
-                              )
-                            : ArchiveFileCarousel(
-                                key: ValueKey((
-                                  'local-shelf',
-                                  independent
-                                      ? organization!.shelfContent.record
-                                      : (
-                                          organization!.selected,
-                                          organization.readingFilter,
-                                          organization.sort,
-                                          _search.text,
-                                        ),
-                                  independent
-                                      ? _shelfCategory(organization)
-                                      : null,
-                                )),
-                                books: shelfBooks,
-                                repeatFill:
-                                    organization!.shelfPreferences.repeatFill,
-                                library: widget.state,
-                                entry: ReadingEntry.local,
-                                reduceMotion: widget.state.reduceMotion,
-                                animateEntrance: true,
-                                pagerLift: 20,
-                                onOpen: _open,
-                              ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              );
+              return _desktopSplit(context, organization, books);
             }
             return LoadedContentSequence(
               generation: (

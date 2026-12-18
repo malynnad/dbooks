@@ -20,6 +20,29 @@ import 'archive_spine_title.dart';
 import 'library_state.dart';
 import 'ui_notifiers.dart';
 
+/// External focus control for a shelf paired with a neighbouring list.
+///
+/// [focusBook] drives the carousel from outside (e.g. a scrolling book list);
+/// [onFocusSettled] reports the book the user settled on when the shelf is
+/// scrolled or clicked directly.
+class ArchiveShelfController {
+  _ArchiveFileCarouselState? _state;
+
+  /// Index of the book currently under the shelf focus, as last reported.
+  int get index => _state?._currentBookIndex ?? 0;
+
+  bool get isAttached => _state != null;
+
+  void focusBook(int index, {bool animate = true}) =>
+      _state?.focusExternal(index, animate: animate);
+
+  void _attach(_ArchiveFileCarouselState state) => _state = state;
+
+  void _detach(_ArchiveFileCarouselState state) {
+    if (identical(_state, state)) _state = null;
+  }
+}
+
 /// Scroll position is the single clock for the continuous extraction wave.
 class ArchiveFileCarousel extends StatefulWidget {
   const ArchiveFileCarousel({
@@ -35,6 +58,8 @@ class ArchiveFileCarousel extends StatefulWidget {
     this.showChrome = true,
     this.initialIndex = 0,
     this.pagerLift = 0,
+    this.controller,
+    this.onFocusSettled,
   });
   final List<Novel> books;
   final void Function(Novel book, Object heroTag) onOpen;
@@ -44,6 +69,15 @@ class ArchiveFileCarousel extends StatefulWidget {
   final LibraryState? library;
   final ReadingEntry entry;
   final bool repeatFill;
+
+  /// Optional bridge so an outside list can move the shelf focus and learn
+  /// where the user landed after scrolling it directly.
+  final ArchiveShelfController? controller;
+
+  /// Called with the visible book index whenever the user settles on a book
+  /// through a shelf gesture (scrub, tap-to-centre, pager arrows). External
+  /// focus requests never echo back here.
+  final ValueChanged<int>? onFocusSettled;
 
   /// Keeps the physical bank while omitting its browsing labels and actions.
   final bool showChrome;
@@ -68,6 +102,9 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   bool _reduced = false;
   bool _hapticGesture = false;
   int? _lastDetent;
+  // True while an outside focus request is driving the scroll position;
+  // suppresses settle reports so the request never echoes back to its source.
+  bool _externalPending = false;
   late final _entrance = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 520),
@@ -95,6 +132,49 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     );
     _entrance.addListener(_pose.inkChanged);
     _active = ValueNotifier(initialIndex);
+    widget.controller?._attach(this);
+  }
+
+  int get _currentBookIndex => _bookIndexOfLane(_pose.logicalFocus.round());
+
+  int _bookIndexOfLane(int lane) {
+    final count = widget.books.length;
+    if (count < 2) return 0;
+    return ((lane % count) + count) % count;
+  }
+
+  int _laneForBook(int bookIndex) {
+    final count = widget.books.length;
+    if (count < 2) return 0;
+    if (!widget.repeatFill) return bookIndex.clamp(0, count - 1);
+    // Looping shelf: take the shortest path to a lane holding this book.
+    final current = _pose.logicalFocus;
+    final currentBook = _bookIndexOfLane(current.round());
+    var delta = bookIndex - currentBook;
+    if (delta > count / 2) delta -= count;
+    if (delta < -count / 2) delta += count;
+    return current.round() + delta;
+  }
+
+  void _notifySettled() {
+    if (widget.books.isEmpty) return;
+    widget.onFocusSettled?.call(_currentBookIndex);
+  }
+
+  /// Moves the shelf to [bookIndex] in response to an outside control.
+  void focusExternal(int bookIndex, {bool animate = true}) {
+    if (widget.books.isEmpty || _scroll?.hasClients != true) return;
+    final lane = _laneForBook(bookIndex.clamp(0, widget.books.length - 1));
+    if ((_scroll!.offset - lane * _pose.pitch).abs() < .5) return;
+    _externalPending = true;
+    unawaited(
+      _centre(
+        lane,
+        animate: animate,
+        report: false,
+        duration: const Duration(milliseconds: 280),
+      ),
+    );
   }
 
   @override
@@ -120,6 +200,10 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     final oldBook = oldWidget.books.isEmpty
         ? null
         : oldWidget.books[oldIndex].id;
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller?._detach(this);
+      widget.controller?._attach(this);
+    }
     _pose.repeatFill = widget.repeatFill;
     _pose.count = widget.books.length;
     if (repeatChanged) {
@@ -172,7 +256,12 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     }
   }
 
-  Future<void> _centre(int index) async {
+  Future<void> _centre(
+    int index, {
+    bool animate = true,
+    bool report = true,
+    Duration duration = NovelMotion.enter,
+  }) async {
     if (widget.books.length < 2 || _scroll?.hasClients != true) {
       return;
     }
@@ -181,21 +270,27 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     _finishEntrance();
     final command = ++_command;
     _targetIndex = index;
-    if (!_hapticGesture) _lastDetent = _pose.logicalFocus.round();
-    _hapticGesture = true;
+    if (report) {
+      if (!_hapticGesture) _lastDetent = _pose.logicalFocus.round();
+      _hapticGesture = true;
+    } else {
+      _hapticGesture = false;
+    }
     final target = index * _pose.pitch;
-    if (_reduced) {
+    if (_reduced || !animate) {
       _scroll!.jumpTo(target);
     } else {
       await _scroll!.animateTo(
         target,
-        duration: NovelMotion.enter,
+        duration: duration,
         curve: const Cubic(.2, 1.06, .35, 1),
       );
     }
     if (mounted && command == _command) {
       _targetIndex = null;
       _hapticGesture = false;
+      if (!report) _externalPending = false;
+      if (report) _notifySettled();
     }
   }
 
@@ -208,6 +303,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     _command++;
     _targetIndex = null;
     _hapticGesture = false;
+    _externalPending = false;
     if (_scroll?.hasClients == true) {
       (_scroll!.position as ScrollPositionWithSingleContext).goIdle();
     }
@@ -217,6 +313,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
 
   @override
   void dispose() {
+    widget.controller?._detach(this);
     _scroll?.removeListener(_scrolled);
     _scroll?.dispose();
     _entrance.removeListener(_pose.inkChanged);
@@ -288,18 +385,26 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                   height: rowHeight,
                   child: NotificationListener<ScrollNotification>(
                     onNotification: (notification) {
-                      if (notification is ScrollStartNotification &&
-                          notification.dragDetails != null) {
-                        _finishEntrance();
-                        _targetIndex = null;
-                        _command++;
-                        _hapticGesture = true;
-                        _lastDetent = _pose.logicalFocus.round();
-                      } else if (notification is ScrollStartNotification &&
-                          _targetIndex != null) {
-                        _hapticGesture = true;
+                      if (notification is ScrollStartNotification) {
+                        if (notification.dragDetails != null) {
+                          _finishEntrance();
+                          _targetIndex = null;
+                          _command++;
+                          _externalPending = false;
+                          _hapticGesture = true;
+                          _lastDetent = _pose.logicalFocus.round();
+                        } else if (_targetIndex == null) {
+                          // Wheel / trackpad scroll started directly by the user.
+                          _externalPending = false;
+                          _command++;
+                          _hapticGesture = true;
+                          _lastDetent = _pose.logicalFocus.round();
+                        }
                       } else if (notification is ScrollEndNotification) {
+                        final userSettled =
+                            _targetIndex == null && !_externalPending;
                         _hapticGesture = false;
+                        if (userSettled) _notifySettled();
                       }
                       return false;
                     },

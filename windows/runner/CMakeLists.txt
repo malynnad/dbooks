@@ -10,6 +10,7 @@ add_executable(${BINARY_NAME} WIN32
   "flutter_window.cpp"
   "main.cpp"
   "utils.cpp"
+  "webview_host.cpp"
   "win32_window.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
   "Runner.rc"
@@ -27,6 +28,9 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_MINOR=${FLUTT
 target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_PATCH=${FLUTTER_VERSION_PATCH}")
 target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_BUILD=${FLUTTER_VERSION_BUILD}")
 
+# Source files are UTF-8 (Chinese status strings in the WebView host).
+target_compile_options(${BINARY_NAME} PRIVATE "/utf-8")
+
 # Disable Windows macros that collide with C++ standard library functions.
 target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 
@@ -35,6 +39,13 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
+
+# Embedded WebView2 for native EPUB rendering (SDK vendored in third_party).
+set(WEBVIEW2_ROOT "${CMAKE_SOURCE_DIR}/third_party/webview2")
+target_include_directories(${BINARY_NAME} PRIVATE "${WEBVIEW2_ROOT}/include")
+target_link_libraries(${BINARY_NAME} PRIVATE
+  "${WEBVIEW2_ROOT}/x64/WebView2Loader.dll.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE "shell32.lib")
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
