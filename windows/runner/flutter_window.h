@@ -31,6 +31,14 @@ class FlutterWindow : public Win32Window {
       const flutter::MethodCall<flutter::EncodableValue>& call,
       std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
 
+  // Toggles the top-level window between borderless fullscreen and the
+  // previously saved window style/rectangle.
+  void SetFullscreen(bool enable);
+
+  bool fullscreen_ = false;
+  LONG_PTR saved_style_ = 0;
+  RECT saved_rect_ = {};
+
   // The project to run.
   flutter::DartProject project_;
 

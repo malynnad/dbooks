@@ -56,6 +56,7 @@ const _localRowGlassAction = bool.fromEnvironment(
 
 class LocalLibraryController extends ChangeNotifier {
   void Function(BuildContext)? importMenu;
+  VoidCallback? importBooks, batchOrganize;
   VoidCallback? search, refresh;
   bool importing = false;
   void changed() => notifyListeners();
@@ -103,17 +104,17 @@ Widget _localLibraryHeader(
       const Expanded(
         child: ArchiveMasthead(title: '本地', code: '03 / LOCAL ARCHIVE'),
       ),
-      GlassMenuAnchor(
-        child: Builder(
-          builder: (anchor) => GlassIconButton(
-            key: const ValueKey('local-import-book'),
-            icon: CupertinoIcons.arrow_down_doc,
-            label: '本地书籍操作',
-            onPressed: controller?.importMenu == null
-                ? null
-                : () => controller!.importMenu!(anchor),
-          ),
-        ),
+      GlassIconButton(
+        key: const ValueKey('local-import-book'),
+        icon: CupertinoIcons.arrow_down_doc,
+        label: '导入书籍',
+        onPressed: controller?.importBooks,
+      ),
+      GlassIconButton(
+        key: const ValueKey('local-batch-organize'),
+        icon: CupertinoIcons.square_grid_2x2,
+        label: '批量整理',
+        onPressed: controller?.batchOrganize,
       ),
       GlassIconButton(
         key: const ValueKey('local-search'),
@@ -347,6 +348,8 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     _controller.refresh = _reload;
     _controller.search = widget.onSearch ?? _toggleSearch;
     _controller.importMenu = _importMenu;
+    _controller.importBooks = _importBooks;
+    _controller.batchOrganize = _batchOrganize;
     _importer.addListener(_importChanged);
     // Keep data invalidation cheap even while this retained tab is offstage.
     // Import progress, keyboard and viewport changes reuse the ordered books.
@@ -414,6 +417,22 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     if (mounted) _reload();
   }
 
+  Future<void> _importBooks() async {
+    _searchFocus.unfocus();
+    await _importer.openImportPage(context, sync: _sync);
+    if (mounted) _reload();
+  }
+
+  Future<void> _batchOrganize() async {
+    _searchFocus.unfocus();
+    await openLocalBookBatch(
+      context,
+      books: widget.books,
+      library: widget.state,
+    );
+    if (mounted) _reload();
+  }
+
   void _importChanged() {
     if (!mounted) return;
     setState(() {
@@ -424,6 +443,8 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     _controller
       ..importing = _importing
       ..importMenu = _importing ? null : _importMenu
+      ..importBooks = _importing ? null : _importBooks
+      ..batchOrganize = _importing ? null : _batchOrganize
       ..changed();
   }
 
@@ -940,9 +961,14 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     unawaited(_desktopCenterList(next));
   }
 
+  /// Prefer the physical shelf cover as the Hero source so the flight starts
+  /// from the book on the shelf (mobile behaviour) instead of the list row.
+  Object _shelfHeroTag(Novel book, Object fallback) =>
+      _shelfController.heroTagFor(book.id) ?? fallback;
+
   void _desktopTapRow(int index, Novel book, Object heroTag) {
     if (index == _desktopFocus) {
-      _open(book, heroTag);
+      _open(book, _shelfHeroTag(book, heroTag));
       return;
     }
     _desktopFocusBook(index);
@@ -966,7 +992,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
       final books = _desktopBooks;
       if (books.isEmpty) return KeyEventResult.handled;
       final book = books[_desktopFocus.clamp(0, books.length - 1)];
-      _open(book, ValueKey('desktop-cover-${book.id}'));
+      _open(book, _shelfHeroTag(book, ValueKey('desktop-cover-${book.id}')));
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -1016,7 +1042,8 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
           ),
           child: Row(
             children: [
-              NovelCover(book, width: 40, height: 54, heroTag: tag),
+              // Flight starts from the shelf cover, not this list thumbnail.
+              NovelCover(book, width: 40, height: 54),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -1113,8 +1140,10 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
               ? CupertinoIcons.arrow_up_right
               : CupertinoIcons.play_fill,
           label: read ? '继续阅读' : '开始阅读',
-          onPressed: () =>
-              _open(book, ValueKey('desktop-cover-${book.id}')),
+          onPressed: () => _open(
+            book,
+            _shelfHeroTag(book, ValueKey('desktop-cover-${book.id}')),
+          ),
         ),
       ],
     );
@@ -1298,17 +1327,17 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
             label: '搜索书架',
             onPressed: _toggleSearch,
           ),
-          GlassMenuAnchor(
-            child: Builder(
-              builder: (anchor) => GlassIconButton(
-                key: const ValueKey('desktop-import-book'),
-                icon: CupertinoIcons.arrow_down_doc,
-                label: '本地书籍操作',
-                onPressed: _controller.importMenu == null
-                    ? null
-                    : () => _controller.importMenu!(anchor),
-              ),
-            ),
+          GlassIconButton(
+            key: const ValueKey('desktop-import-book'),
+            icon: CupertinoIcons.arrow_down_doc,
+            label: '导入书籍',
+            onPressed: _controller.importBooks,
+          ),
+          GlassIconButton(
+            key: const ValueKey('desktop-batch-organize'),
+            icon: CupertinoIcons.square_grid_2x2,
+            label: '批量整理',
+            onPressed: _controller.batchOrganize,
           ),
         ],
       ),
@@ -1487,17 +1516,17 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                         const Expanded(
                           child: ArchiveMasthead(title: '本地', code: 'COLLECTION / REGION'),
                         ),
-                        GlassMenuAnchor(
-                          child: Builder(
-                            builder: (anchor) => GlassIconButton(
-                              key: const ValueKey('local-import-book'),
-                              icon: CupertinoIcons.arrow_down_doc,
-                              label: '本地书籍操作',
-                              onPressed: _controller.importMenu == null
-                                  ? null
-                                  : () => _controller.importMenu!(anchor),
-                            ),
-                          ),
+                        GlassIconButton(
+                          key: const ValueKey('local-import-book'),
+                          icon: CupertinoIcons.arrow_down_doc,
+                          label: '导入书籍',
+                          onPressed: _controller.importBooks,
+                        ),
+                        GlassIconButton(
+                          key: const ValueKey('local-batch-organize'),
+                          icon: CupertinoIcons.square_grid_2x2,
+                          label: '批量整理',
+                          onPressed: _controller.batchOrganize,
                         ),
                         GlassIconButton(
                           key: const ValueKey('local-search'),

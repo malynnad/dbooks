@@ -2,13 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
-import 'dart:ui' show FontFeature;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'catalog.dart';
 import 'library_state.dart';
+import 'reader_fullscreen.dart';
 
 /// Native book reader for Windows (EPUB files, TXT packaged as EPUB, Kindle
 /// converted to EPUB).
@@ -37,7 +37,8 @@ class EpubReaderPage extends StatefulWidget {
   State<EpubReaderPage> createState() => _EpubReaderPageState();
 }
 
-class _EpubReaderPageState extends State<EpubReaderPage> {
+class _EpubReaderPageState extends State<EpubReaderPage>
+    with WidgetsBindingObserver {
   static const _channel = MethodChannel('dbooks/webview');
   static const _background = Color(0xFF171717);
 
@@ -56,10 +57,12 @@ class _EpubReaderPageState extends State<EpubReaderPage> {
   double _lastPct = 0;
   Timer? _progressTimer;
   Animation<double>? _routeAnimation;
+  final _fullscreen = ReaderFullscreen();
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _channel.setMethodCallHandler(_onNativeMessage);
     unawaited(widget.state.rememberNovel(widget.novel));
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -81,16 +84,31 @@ class _EpubReaderPageState extends State<EpubReaderPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _routeAnimation?.removeListener(_syncBounds);
     _routeAnimation = null;
     _channel.setMethodCallHandler(null);
     _progressTimer?.cancel();
     _persistProgress();
+    unawaited(_fullscreen.restore());
     unawaited(_hideNative());
     final server = _server;
     _server = null;
     unawaited(server?.close(force: true));
     super.dispose();
+  }
+
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    // Native fullscreen resizes the top-level window. WebView2 is a native
+    // child window, so its bounds must be recalculated after the resize.
+    _syncBounds(force: true);
+  }
+
+  Future<void> _syncBoundsSoon() async {
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    if (mounted) _syncBounds(force: true);
   }
 
   void _scheduleProgressSave() {
@@ -279,7 +297,13 @@ class _EpubReaderPageState extends State<EpubReaderPage> {
       return null;
     }
     final type = data['type'];
-    if (type == 'exit') {
+    if (type == 'fullscreen') {
+      // The controls live inside WebView2 (Flutter widgets are covered by the
+      // native child window), so the request arrives from reader.html.
+      final enable = data['enable'] == true;
+      unawaited(_fullscreen.set(enable));
+      unawaited(_syncBoundsSoon());
+    } else if (type == 'exit') {
       if (mounted) Navigator.maybePop(context);
     } else if (type == 'host-error' || type == 'host-fatal') {
       if (mounted) {
@@ -364,59 +388,30 @@ class _EpubReaderPageState extends State<EpubReaderPage> {
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    if (event is KeyDownEvent &&
+    // While WebView2 is up, reader.html owns Escape (exit fullscreen first,
+    // otherwise back). Handling it here too would pop the route twice.
+    if (_hostError == null &&
+        (event is KeyDownEvent || event is KeyRepeatEvent) &&
         event.logicalKey == LogicalKeyboardKey.escape) {
-      Navigator.maybePop(context);
-      return KeyEventResult.handled;
+      return KeyEventResult.ignored;
     }
-    return KeyEventResult.ignored;
+    return _fullscreen.onKey(
+      event,
+      onBack: () => Navigator.maybePop(context),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final topInset = MediaQuery.paddingOf(context).top;
     return Scaffold(
       backgroundColor: _background,
       body: Focus(
         autofocus: true,
         onKeyEvent: _onKey,
-        child: Column(
+        child: Stack(
+          fit: StackFit.expand,
           children: [
-            Padding(
-              padding: EdgeInsets.fromLTRB(12, topInset + 8, 16, 8),
-              child: Row(
-                children: [
-                  _BarButton(
-                    icon: Icons.chevron_left_rounded,
-                    label: '返回',
-                    onTap: () => Navigator.maybePop(context),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      widget.novel.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                  if (_progressLabel.isNotEmpty)
-                    Text(
-                      _progressLabel,
-                      style: TextStyle(
-                        color: Colors.white.withValues(alpha: .62),
-                        fontSize: 13,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            Expanded(
+            Positioned.fill(
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   WidgetsBinding.instance.addPostFrameCallback(
@@ -449,39 +444,11 @@ class _EpubReaderPageState extends State<EpubReaderPage> {
                 },
               ),
             ),
+            ReaderFloatControls(
+              fullscreen: _fullscreen,
+              onBack: () => Navigator.maybePop(context),
+            ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _BarButton extends StatelessWidget {
-  const _BarButton({
-    required this.icon,
-    required this.label,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      label: label,
-      child: Material(
-        color: Colors.white.withValues(alpha: .1),
-        shape: const CircleBorder(),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(8),
-            child: Icon(icon, size: 20, color: Colors.white),
-          ),
         ),
       ),
     );

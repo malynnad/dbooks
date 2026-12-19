@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 
 import 'archive_motion.dart';
@@ -129,17 +127,16 @@ class _LibraryWorkspaceState extends State<LibraryWorkspace>
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      final wide = constraints.maxWidth >= 1000 && constraints.maxHeight >= 500;
+      // Windows build: always use the phone-style single-pane layout. Opening
+      // a book shows the detail page full-window instead of splitting into a
+      // master/detail pair. The shelf's own two-column composition (3D shelf
+      // + list) is internal to ArchiveWave and is unaffected by this flag.
+      const wide = false;
       final selected = _detail != null;
-      final total = math.min(
-        constraints.maxWidth,
-        selected && wide ? 1440.0 : 1200.0,
-      );
+      final total = constraints.maxWidth;
       final split = (total - 24) / 2;
-      final master = selected && wide && !_closing
-          ? split
-          : math.min(total, 1200.0);
-      final masterLeft = _closing && wide ? (total - master) / 2 : 0.0;
+      final master = total;
+      const masterLeft = 0.0;
       // The browsing element keeps the same parent/identity on select, close and
       // resize. Only its constraints change once; no list reflow on motion ticks.
       return _WorkspaceScope(

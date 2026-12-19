@@ -117,11 +117,18 @@ void FlutterWindow::HandleWebviewCall(
   const auto* arguments = std::get_if<flutter::EncodableMap>(call.arguments());
   const flutter::EncodableMap empty;
   const flutter::EncodableMap& args = arguments ? *arguments : empty;
+  const std::string& method = call.method_name();
+  // Fullscreen controls the top-level window and works for every reader,
+  // including the native PDF view which has no WebView2 host.
+  if (method == "fullscreen") {
+    SetFullscreen(BoolArg(args, "enable", true));
+    result->Success();
+    return;
+  }
   if (!webview_host_) {
     result->Error("unavailable", "WebView host is not available");
     return;
   }
-  const std::string& method = call.method_name();
   if (method == "ensure") {
     webview_host_->EnsureCreated(GetHandle());
   } else if (method == "setBounds") {
@@ -138,6 +145,38 @@ void FlutterWindow::HandleWebviewCall(
     return;
   }
   result->Success();
+}
+
+void FlutterWindow::SetFullscreen(bool enable) {
+  HWND hwnd = GetHandle();
+  if (!hwnd || !::IsWindow(hwnd)) return;
+  if (enable == fullscreen_) return;
+  if (enable) {
+    saved_style_ = ::GetWindowLongPtr(hwnd, GWL_STYLE);
+    ::GetWindowRect(hwnd, &saved_rect_);
+    // Remove caption and resizing chrome, then cover the whole monitor.
+    ::SetWindowLongPtr(
+        hwnd, GWL_STYLE,
+        saved_style_ &
+            ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX |
+              WS_SYSMENU));
+    HMONITOR monitor = ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info;
+    info.cbSize = sizeof(info);
+    if (::GetMonitorInfo(monitor, &info)) {
+      const RECT& area = info.rcMonitor;
+      ::SetWindowPos(hwnd, HWND_TOP, area.left, area.top,
+                     area.right - area.left, area.bottom - area.top,
+                     SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    }
+  } else {
+    ::SetWindowLongPtr(hwnd, GWL_STYLE, saved_style_);
+    const RECT& r = saved_rect_;
+    ::SetWindowPos(hwnd, HWND_NOTOPMOST, r.left, r.top, r.right - r.left,
+                   r.bottom - r.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+  }
+  fullscreen_ = enable;
+  ::InvalidateRect(hwnd, nullptr, TRUE);
 }
 
 LRESULT

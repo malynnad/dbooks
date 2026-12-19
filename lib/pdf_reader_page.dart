@@ -9,6 +9,7 @@ import 'package:pdfrx/pdfrx.dart';
 
 import 'catalog.dart';
 import 'library_state.dart';
+import 'reader_fullscreen.dart';
 
 /// Builds a directory for a PDF: outline titles when the document carries
 /// them, otherwise one entry per page ("第 001 页" ...). The index of each
@@ -79,9 +80,11 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
   int _page = 1;
   int _pageCount = 0;
   bool _ready = false;
+  bool _scrubbing = false;
   late final int _initialPage;
   double _restoreFraction = 0;
   Timer? _saveTimer;
+  final _fullscreen = ReaderFullscreen();
 
   @override
   void initState() {
@@ -105,6 +108,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
   void dispose() {
     _saveTimer?.cancel();
     _persist();
+    unawaited(_fullscreen.restore());
     super.dispose();
   }
 
@@ -136,6 +140,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
   }
 
   void _onPageChanged(int? pageNumber) {
+    if (_scrubbing) return;
     if (pageNumber == null || pageNumber == _page) return;
     if (!mounted) {
       _page = pageNumber;
@@ -161,6 +166,15 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      // Pin the opening zoom to the page-fit scale rather than pdfrx's
+      // width-fill default. alternativeFitScale is the fit-page scale of the
+      // current spread; fall back to the viewer's minimum when unavailable.
+      final fit = _controller.alternativeFitScale ?? 0;
+      if (fit > 0) {
+        unawaited(
+          _controller.setZoom(Offset.zero, fit, duration: Duration.zero),
+        );
+      }
       if (target != _initialPage) {
         unawaited(
           _controller.goToPage(pageNumber: target, duration: Duration.zero),
@@ -177,14 +191,64 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
     unawaited(_controller.goToPage(pageNumber: target));
   }
 
+  Future<void> _showPageJumpDialog() async {
+    if (!_ready || _pageCount <= 0 || !mounted) return;
+    final controller = TextEditingController(text: '$_page');
+    final target = await showDialog<int>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: const Color(0xFF242424),
+        title: const Text('跳转页面', style: TextStyle(color: Colors.white)),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          style: const TextStyle(color: Colors.white),
+          decoration: InputDecoration(
+            labelText: '页码（1 - $_pageCount）',
+            labelStyle: const TextStyle(color: Colors.white70),
+            enabledBorder: const UnderlineInputBorder(
+              borderSide: BorderSide(color: Colors.white54),
+            ),
+          ),
+          onSubmitted: (_) => Navigator.of(dialogContext).pop(
+            int.tryParse(controller.text),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(
+              int.tryParse(controller.text),
+            ),
+            child: const Text('前往'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (target != null && mounted) _goToPage(target);
+  }
+
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
     final key = event.logicalKey;
     final shift = HardwareKeyboard.instance.isShiftPressed;
+    if (key == LogicalKeyboardKey.keyF) {
+      unawaited(_fullscreen.toggle());
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.escape) {
-      Navigator.maybePop(context);
+      if (_fullscreen.enabled) {
+        unawaited(_fullscreen.set(false));
+      } else {
+        Navigator.maybePop(context);
+      }
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.pageDown ||
@@ -225,7 +289,6 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
 
   @override
   Widget build(BuildContext context) {
-    final topInset = MediaQuery.paddingOf(context).top;
     final bottomInset = MediaQuery.paddingOf(context).bottom;
     return Scaffold(
       backgroundColor: _background,
@@ -243,144 +306,166 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
                 params: PdfViewerParams(
                   backgroundColor: _background,
                   layoutStrategy: const SequentialPagesLayout(
-                    fitMode: PdfFitMode.fill,
+                    // Fit the whole page instead of filling the width. This is
+                    // the smallest useful zoom stop ("一页完整显示").
+                    fitMode: PdfFitMode.fit,
                     margin: 12,
                     spacing: 12,
                   ),
                   enableKeyboardNavigation: false,
                   onViewerReady: _onViewerReady,
                   onPageChanged: _onPageChanged,
+                  // pdfrx's own focus node swallows arrow keys to pan the
+                  // page. Intercept them here so arrows and page keys turn
+                  // pages, while other keys still bubble to the outer Focus.
+                  onKey: (params, key, isRealKeyPress) {
+                    if (key == LogicalKeyboardKey.arrowRight ||
+                        key == LogicalKeyboardKey.arrowDown ||
+                        key == LogicalKeyboardKey.pageDown) {
+                      _goToPage(_page + 1);
+                      return true;
+                    }
+                    if (key == LogicalKeyboardKey.arrowLeft ||
+                        key == LogicalKeyboardKey.arrowUp ||
+                        key == LogicalKeyboardKey.pageUp) {
+                      _goToPage(_page - 1);
+                      return true;
+                    }
+                    if (key == LogicalKeyboardKey.home) {
+                      _goToPage(1);
+                      return true;
+                    }
+                    if (key == LogicalKeyboardKey.end) {
+                      _goToPage(_pageCount);
+                      return true;
+                    }
+                    return null;
+                  },
                   scrollByMouseWheel: 0.35,
-                ),
-              ),
-            ),
-            Positioned(
-              left: 0,
-              right: 0,
-              top: 0,
-              child: IgnorePointer(
-                ignoring: false,
-                child: Container(
-                  padding: EdgeInsets.fromLTRB(
-                    12,
-                    topInset + 8,
-                    14,
-                    26,
-                  ),
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        Colors.black.withValues(alpha: .72),
-                        Colors.black.withValues(alpha: 0),
-                      ],
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      _OverlayButton(
-                        icon: CupertinoIcons.chevron_back,
-                        label: '返回',
-                        onTap: () => Navigator.maybePop(context),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          widget.novel.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      _OverlayButton(
-                        icon: CupertinoIcons.minus,
-                        label: '缩小',
-                        onTap: _ready ? () => unawaited(_controller.zoomDown()) : null,
-                      ),
-                      const SizedBox(width: 6),
-                      _OverlayButton(
-                        icon: CupertinoIcons.plus,
-                        label: '放大',
-                        onTap: _ready ? () => unawaited(_controller.zoomUp()) : null,
-                      ),
-                      const SizedBox(width: 12),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: .42),
-                          borderRadius: BorderRadius.circular(18),
-                        ),
-                        child: Text(
-                          _pageCount > 0 ? '$_page / $_pageCount' : '$_page / …',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 13,
-                            fontFeatures: [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
                 ),
               ),
             ),
             if (_ready && _pageCount > 0)
               Positioned(
-                left: 0,
-                right: 0,
-                bottom: bottomInset + 16,
-                child: Center(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: .62),
-                      borderRadius: BorderRadius.circular(26),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: .08),
-                      ),
+                right: 16,
+                // Sits above the bottom-right float controls (44px tall).
+                bottom: bottomInset + 16 + 44 + 10,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    // Light paper surface so the bar stays legible over the
+                    // dark reader background instead of a black-on-black pill.
+                    color: const Color(0xFFF4F0E8).withValues(alpha: .94),
+                    borderRadius: BorderRadius.circular(26),
+                    border: Border.all(
+                      color: Colors.black.withValues(alpha: .08),
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        _OverlayButton(
-                          icon: CupertinoIcons.chevron_left,
-                          label: '上一页',
-                          padding: const EdgeInsets.all(8),
-                          onTap: _page > 1 ? () => _goToPage(_page - 1) : null,
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: .28),
+                        blurRadius: 14,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _OverlayButton(
+                        icon: CupertinoIcons.chevron_left,
+                        label: '上一页',
+                        light: true,
+                        padding: const EdgeInsets.all(8),
+                        onTap: _page > 1 ? () => _goToPage(_page - 1) : null,
+                      ),
+                      SizedBox(
+                        width: 180,
+                        child: SliderTheme(
+                          data: SliderThemeData(
+                            activeTrackColor: const Color(0xFF2B2723),
+                            inactiveTrackColor: Colors.black.withValues(
+                              alpha: .16,
+                            ),
+                            thumbColor: const Color(0xFF2B2723),
+                            overlayColor: Colors.black.withValues(alpha: .08),
+                            trackHeight: 3,
+                            thumbShape: const RoundSliderThumbShape(
+                              enabledThumbRadius: 6,
+                            ),
+                          ),
+                          child: Slider(
+                            value: _page.clamp(1, _pageCount).toDouble(),
+                            min: 1,
+                            max: _pageCount.toDouble(),
+                            divisions: _pageCount > 1 ? _pageCount - 1 : null,
+                            onChanged: (value) {
+                              final page = value.round();
+                              _scrubbing = true;
+                              if (page == _page) return;
+                              setState(() => _page = page);
+                              unawaited(
+                                _controller.goToPage(
+                                  pageNumber: page,
+                                  duration: Duration.zero,
+                                ),
+                              );
+                            },
+                            onChangeEnd: (value) {
+                              _scrubbing = false;
+                              final page = value.round().clamp(1, _pageCount);
+                              unawaited(_controller.goToPage(pageNumber: page));
+                              _scheduleSave();
+                            },
+                          ),
                         ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                      ),
+                      GestureDetector(
+                        onTap: _showPageJumpDialog,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
                           child: Text(
                             '$_page / $_pageCount',
                             style: const TextStyle(
-                              color: Colors.white,
+                              color: Color(0xFF2B2723),
                               fontSize: 13,
+                              fontWeight: FontWeight.w600,
                               fontFeatures: [FontFeature.tabularFigures()],
                             ),
                           ),
                         ),
-                        _OverlayButton(
-                          icon: CupertinoIcons.chevron_right,
-                          label: '下一页',
-                          padding: const EdgeInsets.all(8),
-                          onTap: _page < _pageCount
-                              ? () => _goToPage(_page + 1)
-                              : null,
-                        ),
-                      ],
-                    ),
+                      ),
+                      _OverlayButton(
+                        icon: CupertinoIcons.chevron_right,
+                        label: '下一页',
+                        light: true,
+                        padding: const EdgeInsets.all(8),
+                        onTap: _page < _pageCount
+                            ? () => _goToPage(_page + 1)
+                            : null,
+                      ),
+                    ],
                   ),
                 ),
               ),
+            ReaderFloatControls(
+              fullscreen: _fullscreen,
+              onBack: () => Navigator.maybePop(context),
+              extra: [
+                _OverlayButton(
+                  icon: CupertinoIcons.minus,
+                  label: '缩小',
+                  onTap: _ready ? () => unawaited(_controller.zoomDown()) : null,
+                ),
+                _OverlayButton(
+                  icon: CupertinoIcons.plus,
+                  label: '放大',
+                  onTap: _ready ? () => unawaited(_controller.zoomUp()) : null,
+                ),
+              ],
+            ),
           ],
         ),
       ),
@@ -394,6 +479,7 @@ class _OverlayButton extends StatelessWidget {
     required this.label,
     this.onTap,
     this.padding = const EdgeInsets.all(9),
+    this.light = false,
   });
 
   final IconData icon;
@@ -401,14 +487,20 @@ class _OverlayButton extends StatelessWidget {
   final VoidCallback? onTap;
   final EdgeInsets padding;
 
+  /// Dark glyph on a light surface, used by the paper-toned progress bar.
+  final bool light;
+
   @override
   Widget build(BuildContext context) {
     final enabled = onTap != null;
+    final foreground = light ? const Color(0xFF2B2723) : Colors.white;
     return Semantics(
       button: true,
       label: label,
       child: Material(
-        color: Colors.black.withValues(alpha: enabled ? .42 : .2),
+        color: light
+            ? Colors.black.withValues(alpha: enabled ? .06 : 0)
+            : Colors.black.withValues(alpha: enabled ? .42 : .2),
         shape: const CircleBorder(),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
@@ -418,7 +510,7 @@ class _OverlayButton extends StatelessWidget {
             child: Icon(
               icon,
               size: 18,
-              color: Colors.white.withValues(alpha: enabled ? .94 : .35),
+              color: foreground.withValues(alpha: enabled ? .94 : .32),
             ),
           ),
         ),

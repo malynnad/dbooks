@@ -1,7 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
-import 'dart:typed_data' show BytesBuilder;
+import 'dart:typed_data' show BytesBuilder, Uint8List;
+import 'dart:ui' show ImageByteFormat;
 
 import 'package:archive/archive.dart';
 import 'package:charset/charset.dart';
@@ -13,6 +14,7 @@ import 'package:flutter/services.dart' show PlatformException;
 import 'package:html/dom.dart' as html;
 import 'package:html/parser.dart' as html;
 import 'package:path_provider/path_provider.dart';
+import 'package:pdfrx/pdfrx.dart';
 import 'package:xml/xml.dart';
 
 import 'catalog.dart';
@@ -1732,6 +1734,7 @@ class _ImportJob {
     this.freshOriginal = false,
     this.recoverDamagedEpub = false,
     this.knownIncomplete = const {},
+    this.pdfCoverBytes,
   });
   final String root, name;
   final Map<int, String> known;
@@ -1746,6 +1749,10 @@ class _ImportJob {
   final bool freshOriginal;
   final bool recoverDamagedEpub;
   final Set<int> knownIncomplete;
+
+  /// PNG bytes of the PDF's first page, rendered on the UI isolate before the
+  /// compute() worker starts (pdfrx cannot run inside that background isolate).
+  final Uint8List? pdfCoverBytes;
 }
 
 class _ImportedFile {
@@ -1754,6 +1761,74 @@ class _ImportedFile {
   final String digest;
   final Novel? novel;
   final Map<String, dynamic>? source;
+}
+
+Future<Uint8List> _collectDocumentBytes(LocalDocumentInput document) async {
+  final builder = BytesBuilder(copy: false);
+  await for (final chunk in document.bytes()) {
+    builder.add(chunk);
+  }
+  return builder.takeBytes();
+}
+
+/// Render the PDF's first page to PNG bytes so the shelf has a cover.
+///
+/// Must run on the Flutter UI isolate: pdfrx initializes through Flutter's
+/// binding and platform channels, which are unavailable inside compute().
+/// A failure never blocks the book itself: the reader can still open it.
+Future<Uint8List?> _renderPdfCoverBytes({
+  String? path,
+  LocalDocumentInput? document,
+  Uint8List? bytes,
+}) async {
+  PdfDocument? pdf;
+  try {
+    if (document != null) {
+      pdf = document.path != null
+          ? await PdfDocument.openFile(document.path!)
+          : await PdfDocument.openData(await _collectDocumentBytes(document));
+    } else if (path != null) {
+      pdf = await PdfDocument.openFile(path);
+    } else if (bytes != null) {
+      pdf = await PdfDocument.openData(bytes);
+    } else {
+      return null;
+    }
+    if (pdf.pages.isEmpty) return null;
+    final page = pdf.pages.first;
+    // pdfrx defaults the missing fullHeight to the page height in points, so
+    // passing only fullWidth stretches the bitmap vertically. Derive both
+    // pixel dimensions from the page's aspect ratio to keep the cover intact.
+    const targetWidth = 480;
+    final pageWidth = page.width <= 0 ? 1.0 : page.width;
+    final pageHeight = page.height <= 0 ? 1.0 : page.height;
+    final targetHeight = max(
+      1,
+      (targetWidth * pageHeight / pageWidth).round(),
+    );
+    final image = await page.renderForDisplay(
+      width: targetWidth,
+      height: targetHeight,
+      backgroundColor: 0xFFFFFFFF,
+      annotationRenderingMode: PdfAnnotationRenderingMode.none,
+      pixelSizeThreshold: 1024,
+    );
+    if (image == null) return null;
+    try {
+      final encoded = await image.toByteData(format: ImageByteFormat.png);
+      if (encoded == null) return null;
+      return encoded.buffer.asUint8List(
+        encoded.offsetInBytes,
+        encoded.lengthInBytes,
+      );
+    } finally {
+      image.dispose();
+    }
+  } catch (_) {
+    return null;
+  } finally {
+    await pdf?.dispose();
+  }
 }
 
 /// Originals and image indices stay on disk. Only the chapter directory comes
@@ -1826,19 +1901,24 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
     late ImportedBook parsed;
     if (isPdf) {
       // Keep the original PDF only. The native reader opens
-      // `<local dir>/<id>/original` directly, so import is a plain file copy
-      // with no page rendering and no in-memory conversion.
+      // `<local dir>/<id>/original` directly; the only rendering done here is
+      // a one-off thumbnail of page 1 for the shelf cover.
       final baseName = job.name
           .replaceAll('\\', '/')
           .split('/')
           .last
           .replaceFirst(RegExp(r'\.pdf$', caseSensitive: false), '');
+      final coverName = job.pdfCoverBytes == null ? null : 'cover.png';
+      if (coverName != null) {
+        File('${staging.path}/$coverName').writeAsBytesSync(job.pdfCoverBytes!);
+      }
       parsed = ImportedBook(
         _novel(
           id,
           baseName,
           '',
           const [NovelChapter('PDF', '', id: 1)],
+          cover: coverName == null ? null : 'wenku-local://$id/$coverName',
           summary: '本地 PDF 原文件，使用内置 PDF 阅读器打开。',
         ),
         digest,
@@ -2840,35 +2920,49 @@ class LocalBookStore extends ChangeNotifier
       Future<_ImportedFile> readOriginal(
         LocalDocumentInput? selectedInput, {
         bool freshOriginal = false,
-      }) => compute(
-        _importOriginal,
-        _ImportJob(
-          root: directory.path,
-          name: name,
-          input: input,
-          path: path,
-          text: text,
-          decodedPath: decodedPath,
-          options: options.effective,
-          optionsById: optionsById,
-          epubLayouts: _epubLayouts,
-          preserveDirectory: requireMatchingOptions,
-          linkedOriginal: selectedOriginal,
-          document: selectedInput,
-          freshOriginal: freshOriginal,
-          recoverDamagedEpub: recoverDamagedEpub,
-          knownIncomplete: {
-            for (final id in _sources.keys)
-              if (isIncompleteBook(id)) id,
-          },
-          known: {
-            for (final e in _sources.entries)
-              e.key: e.value['digest'] as String,
-            for (final id in _series.keys) id: 'reserved-series',
-          },
-        ),
-        debugLabel: 'local-book-import',
-      );
+      }) async {
+        Uint8List? pdfCoverBytes;
+        if (name.toLowerCase().endsWith('.pdf')) {
+          // pdfrx needs Flutter's UI isolate; render the cover here and send
+          // the PNG bytes into the compute() worker instead of opening the
+          // PDF from inside it (which crashed the app).
+          pdfCoverBytes = await _renderPdfCoverBytes(
+            path: path,
+            document: selectedInput,
+            bytes: input?.bytes,
+          );
+        }
+        return compute(
+          _importOriginal,
+          _ImportJob(
+            root: directory.path,
+            name: name,
+            input: input,
+            path: path,
+            text: text,
+            decodedPath: decodedPath,
+            options: options.effective,
+            optionsById: optionsById,
+            epubLayouts: _epubLayouts,
+            preserveDirectory: requireMatchingOptions,
+            linkedOriginal: selectedOriginal,
+            document: selectedInput,
+            freshOriginal: freshOriginal,
+            recoverDamagedEpub: recoverDamagedEpub,
+            knownIncomplete: {
+              for (final id in _sources.keys)
+                if (isIncompleteBook(id)) id,
+            },
+            known: {
+              for (final e in _sources.entries)
+                e.key: e.value['digest'] as String,
+              for (final id in _series.keys) id: 'reserved-series',
+            },
+            pdfCoverBytes: pdfCoverBytes,
+          ),
+          debugLabel: 'local-book-import',
+        );
+      }
       final _ImportedFile imported;
       if (linkedOriginalReference != null) {
         imported = await (documentAccess as LocalDocumentImportAccess)

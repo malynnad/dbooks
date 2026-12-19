@@ -7,14 +7,11 @@ import 'book_sync.dart';
 import 'catalog.dart';
 import 'cloud_library_page.dart';
 import 'cloud_sources.dart';
-import 'cloud_book_sync_panel.dart';
 import 'library_state.dart';
 import 'local_books.dart';
 import 'local_document_reference.dart';
-import 'local_book_scanner.dart';
 import 'local_import_batch.dart';
 import 'local_import_review.dart';
-import 'local_import_page.dart';
 import 'local_library_preferences.dart';
 import 'local_series_actions.dart';
 import 'local_scan_page.dart';
@@ -193,50 +190,12 @@ class LocalBookImporter extends ChangeNotifier {
     reduceMotion: library.reduceMotion,
   );
 
-  /// Existing callers share the same hub and retain their picker contracts.
+  /// Windows: import buttons open the native file picker directly. The old
+  /// intermediate import hub page is no longer used; [sync] is kept only for
+  /// call-site compatibility.
   Future<void> openImportPage(BuildContext context, {BookSync? sync}) async {
-    if (busy || _disposed) return;
-    BookSync? ownedSync;
-    final activeSync =
-        sync ??
-        (ownedSync = BookSync(
-          books: books,
-          state: library,
-          preferences: await SharedPreferences.getInstance(),
-          documents: documents,
-          organization: library.organization,
-          cloudSources: _cloud,
-        ));
-    try {
-      if (ownedSync != null) await activeSync.load();
-      if (!context.mounted || _disposed) return;
-      await pushNovelPage<void>(
-        context,
-        LocalImportPage(
-          library: library,
-          changes: this,
-          isBusy: () => busy,
-          progress: () => progress,
-          failure: () => error,
-          onScan: openScanPage,
-          onManual: (page) => run(page),
-          onCloud: (page) => run(page, fromCloud: true),
-          onSyncSettings: (page) async {
-            await _cloud.load();
-            if (!page.mounted || _disposed) return;
-            await showJellySheet<void>(
-              context: page,
-              reduceMotion: library.reduceMotion,
-              heightFactor: .86,
-              builder: (_) => CloudBookSyncPanel(sync: activeSync),
-            );
-          },
-        ),
-        reduceMotion: library.reduceMotion,
-      );
-    } finally {
-      ownedSync?.dispose();
-    }
+    if (busy || _disposed || !context.mounted) return;
+    await run(context);
   }
 
   Future<void> run(
@@ -625,19 +584,36 @@ class LocalBookImporter extends ChangeNotifier {
         await onImported(completed);
         return;
       }
-      if (localImportGroups(books, completed.bookIds).isNotEmpty ||
-          completed.failures.isNotEmpty ||
-          completed.notices.isNotEmpty) {
+      final groups = localImportGroups(books, completed.bookIds);
+      final attempted = completed.bookIds.length + completed.failures.length;
+      // A single book has nothing to merge. Only show the merge review page
+      // when the batch actually contains multiple files.
+      final needsReview =
+          attempted > 1 &&
+          (groups.isNotEmpty ||
+              completed.failures.isNotEmpty ||
+              completed.notices.isNotEmpty);
+      if (needsReview) {
         await pushNovelPage<void>(
           context,
           LocalImportReview(books: books, library: library, report: completed),
           reduceMotion: library.reduceMotion,
         );
       } else {
-        showNovelFeedback(
-          context,
-          fromScan ? scanResult!.summary : completed.summary,
-        );
+        final failure = completed.failures.isEmpty
+            ? null
+            : completed.failures.first;
+        final notice = completed.notices.isEmpty
+            ? null
+            : completed.notices.first;
+        final message = failure != null
+            ? (completed.failures.length == 1
+                  ? '${failure.name}：${failure.message}'
+                  : completed.summary)
+            : notice != null
+            ? notice.message
+            : (fromScan ? scanResult!.summary : completed.summary);
+        showNovelFeedback(context, message);
       }
     } catch (failure) {
       error = cloudFailureMessage(failure);
@@ -671,10 +647,12 @@ class LocalBookImportButton extends StatefulWidget {
     required this.books,
     required this.library,
     this.onManage,
+    this.onBatch,
   });
   final LocalBookStore books;
   final LibraryState library;
   final VoidCallback? onManage;
+  final VoidCallback? onBatch;
   @override
   State<LocalBookImportButton> createState() => _LocalBookImportButtonState();
 }
@@ -723,9 +701,10 @@ class _LocalBookImportButtonState extends State<LocalBookImportButton>
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: importer,
-    builder: (context, _) => GlassMenuAnchor(
-      child: Builder(
-        builder: (anchor) => GlassIconButton(
+    builder: (context, _) => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        GlassIconButton(
           key: const ValueKey('shelf-import-book'),
           icon: CupertinoIcons.arrow_down_doc,
           label: switch (importer.progress) {
@@ -734,13 +713,23 @@ class _LocalBookImportButtonState extends State<LocalBookImportButton>
           },
           onPressed: importer.busy
               ? null
-              : () => importer.showMenu(
-                  anchor,
-                  management: widget.onManage != null,
-                  onManage: widget.onManage,
-                ),
+              : () => importer.openImportPage(context),
         ),
-      ),
+        if (widget.onBatch != null)
+          GlassIconButton(
+            key: const ValueKey('shelf-batch-organize'),
+            icon: CupertinoIcons.square_grid_2x2,
+            label: '批量整理',
+            onPressed: widget.onBatch,
+          ),
+        if (widget.onManage != null)
+          GlassIconButton(
+            key: const ValueKey('shelf-manage'),
+            icon: CupertinoIcons.folder,
+            label: '本地分类与同步',
+            onPressed: widget.onManage,
+          ),
+      ],
     ),
   );
 }

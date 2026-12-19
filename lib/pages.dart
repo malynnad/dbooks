@@ -1896,6 +1896,11 @@ class ShelfPage extends StatefulWidget {
                 LocalBookImportButton(
                   books: local,
                   library: state,
+                  onBatch: () => openLocalBookBatch(
+                    context,
+                    books: local,
+                    library: state,
+                  ),
                   onManage: () => pushNovelPage<void>(
                     context,
                     LocalLibraryPage(

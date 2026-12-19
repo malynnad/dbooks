@@ -22,10 +22,26 @@
   #zone-left { left: 0; cursor: w-resize; }
   #zone-right { right: 0; cursor: e-resize; }
   #progress {
-    position: absolute; right: 14px; bottom: 10px; z-index: 6;
+    position: absolute; left: 14px; bottom: 12px; z-index: 6;
     font: 12px/1 "Segoe UI", "Microsoft YaHei", sans-serif;
     color: #8a8377; background: rgba(250, 248, 243, .82);
     padding: 4px 9px; border-radius: 10px; pointer-events: none;
+  }
+  /* WebView2 is a native child window above Flutter, so the floating reader
+     controls must live inside this page to stay visible and clickable. */
+  #reader-controls {
+    position: absolute; right: 16px; bottom: 12px; z-index: 8;
+    display: flex; align-items: center; gap: 10px;
+  }
+  #reader-controls button {
+    width: 38px; height: 38px; padding: 0; margin: 0; border: none;
+    border-radius: 50%; background: rgba(0, 0, 0, .42); color: #fff;
+    display: flex; align-items: center; justify-content: center; cursor: pointer;
+  }
+  #reader-controls button:hover { background: rgba(0, 0, 0, .6); }
+  #reader-controls svg {
+    width: 18px; height: 18px; fill: none; stroke: currentColor;
+    stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
   }
   foliate-view::part(head), foliate-view::part(foot) {
     color: #8a8377;
@@ -37,6 +53,14 @@
 <div id="zone-left" class="zone"></div>
 <div id="zone-right" class="zone"></div>
 <div id="progress"></div>
+<div id="reader-controls">
+  <button id="btn-back" type="button" title="返回" aria-label="返回">
+    <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+  </button>
+  <button id="btn-fullscreen" type="button" title="全屏阅读" aria-label="全屏阅读">
+    <svg viewBox="0 0 24 24"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg>
+  </button>
+</div>
 <div id="status">正在打开书籍…</div>
 <script type="module">
 import './foliate/view.js';
@@ -70,6 +94,32 @@ function reveal() {
   revealed = true;
   statusEl.style.display = 'none';
 }
+
+let fullscreenActive = false;
+function requestFullscreen(enable) {
+  fullscreenActive = enable;
+  var button = document.getElementById('btn-fullscreen');
+  if (button) {
+    button.title = enable ? '退出全屏' : '全屏阅读';
+    button.setAttribute('aria-label', button.title);
+    var path = button.querySelector('path');
+    if (path) {
+      path.setAttribute('d', enable
+        ? 'M3 8h5V3M21 8h-5V3M3 16h5v5M21 16h-5v5'
+        : 'M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5');
+    }
+  }
+  post({ type: 'fullscreen', enable: enable });
+}
+
+document.getElementById('btn-back').addEventListener('click', function (event) {
+  event.stopPropagation();
+  post({ type: 'exit' });
+});
+document.getElementById('btn-fullscreen').addEventListener('click', function (event) {
+  event.stopPropagation();
+  requestFullscreen(!fullscreenActive);
+});
 
 window.addEventListener('error', function (event) {
   post({ type: 'js-error', message: String(event.message || event.error) });
@@ -111,7 +161,13 @@ function handleKey(event) {
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   var key = event.key;
   if (key === 'Escape') {
-    post({ type: 'exit' });
+    if (fullscreenActive) requestFullscreen(false);
+    else post({ type: 'exit' });
+    event.preventDefault();
+    return;
+  }
+  if (key === 'f' || key === 'F') {
+    requestFullscreen(!fullscreenActive);
     event.preventDefault();
     return;
   }
@@ -224,9 +280,10 @@ async function boot() {
     author: author ? String(author) : ''
   });
 
-  if (startIndex > 0 && totalSections > startIndex) {
-    try { await view.goTo(startIndex); } catch (e) { /* fall through to first page */ }
-  }
+  // foliate-js does not position the renderer inside open(); without an
+  // explicit goTo the first page only appears after the first click.
+  var target = Math.min(startIndex, Math.max(0, totalSections - 1));
+  try { await view.goTo(target); } catch (e) { /* keep the renderer's own position */ }
 
   document.getElementById('zone-left').addEventListener('click', function () { turn(-1); });
   document.getElementById('zone-right').addEventListener('click', function () { turn(1); });

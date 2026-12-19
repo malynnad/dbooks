@@ -36,6 +36,13 @@ class ArchiveShelfController {
   void focusBook(int index, {bool animate = true}) =>
       _state?.focusExternal(index, animate: animate);
 
+  /// Hero tag owned by the shelf cover for [bookId], when that book is part of
+  /// the visible shelf. A neighbouring list can pass this tag to the detail
+  /// route so the cover flight starts from the shelf instead of the list row.
+  /// Returns null when the shelf is absent or does not contain the book, in
+  /// which case callers fall back to their own tag (no flight).
+  Object? heroTagFor(int bookId) => _state?.heroTagFor(bookId);
+
   void _attach(_ArchiveFileCarouselState state) => _state = state;
 
   void _detach(_ArchiveFileCarouselState state) {
@@ -154,6 +161,16 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     if (delta > count / 2) delta -= count;
     if (delta < -count / 2) delta += count;
     return current.round() + delta;
+  }
+
+  /// Hero tag for a shelf cover, so a paired list can make the flight start
+  /// from the physical book instead of the list thumbnail. Null when the book
+  /// is not on this shelf.
+  Object? heroTagFor(int bookId) {
+    for (final book in widget.books) {
+      if (book.id == bookId) return CoverHeroTag(this, bookId);
+    }
+    return null;
   }
 
   void _notifySettled() {
@@ -1109,8 +1126,21 @@ class _LazyArchiveCover extends StatefulWidget {
 }
 
 class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
-  bool get _near => (widget.pose.focus.round() - widget.index).abs() <= 1;
-  bool get _warm => (widget.pose.focus.round() - widget.index).abs() <= 2;
+  /// The 3D shelf shows many volumes at once, not just the focused book and
+  /// its two neighbours. Mount and warm every slot that fits in the viewport
+  /// (plus a margin), otherwise the far end of the row — especially the last
+  /// book — stays blank until it is focused.
+  int get _visibleSpan {
+    final pitch = widget.pose.pitch;
+    if (pitch <= 0) return 3;
+    final visible = (widget.pose.viewport / pitch).ceil() + 2;
+    return visible.clamp(2, 20);
+  }
+
+  bool get _near =>
+      (widget.pose.focus.round() - widget.index).abs() <= _visibleSpan;
+  bool get _warm =>
+      (widget.pose.focus.round() - widget.index).abs() <= _visibleSpan + 2;
   bool get _focused => widget.pose.focus.round() == widget.index;
   late bool _lastNear, _lastFocused, _lastWarm;
   Object? _warming;
