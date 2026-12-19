@@ -15,6 +15,9 @@
 // show/hide it as the EPUB reader page enters and leaves the widget tree.
 class WebviewHost {
  public:
+  // Timer id used by the host window to re-assert the WebView2 Z order.
+  static constexpr UINT_PTR kKeepOnTopTimerId = 0xDB01;
+
   WebviewHost();
   ~WebviewHost();
 
@@ -36,6 +39,10 @@ class WebviewHost {
 
   // Hides the control and releases page resources.
   void Hide();
+
+  // Keeps the WebView2 child window above sibling windows (the Flutter view)
+  // in the host window's Z order while the control is visible.
+  void KeepOnTop();
 
  private:
   struct Impl;

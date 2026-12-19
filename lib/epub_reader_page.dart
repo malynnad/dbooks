@@ -10,23 +10,28 @@ import 'package:flutter/services.dart';
 import 'catalog.dart';
 import 'library_state.dart';
 
-/// Native EPUB reader for Windows.
+/// Native book reader for Windows (EPUB files, TXT packaged as EPUB, Kindle
+/// converted to EPUB).
 ///
-/// Serves the stored EPUB original and a bundled epub.js page from a loopback
+/// Serves the stored EPUB and a bundled foliate-js reader page from a loopback
 /// HTTP server, then renders it in an embedded WebView2 (Microsoft Edge)
-/// control. The book's own XHTML/CSS is laid out by the browser engine, so
-/// import is a plain file copy and the reader does not parse chapter markup.
+/// control. foliate-js (native ES modules) handles parsing, pagination and CFI
+/// positioning, so import never parses chapter markup for the reader.
 class EpubReaderPage extends StatefulWidget {
   const EpubReaderPage({
     super.key,
     required this.novel,
     required this.state,
     required this.path,
+    this.initialChapter = 0,
   });
 
   final Novel novel;
   final LibraryState state;
   final String path;
+
+  /// Zero-based spine index to display first (from the detail directory).
+  final int initialChapter;
 
   @override
   State<EpubReaderPage> createState() => _EpubReaderPageState();
@@ -36,6 +41,8 @@ class _EpubReaderPageState extends State<EpubReaderPage> {
   static const _channel = MethodChannel('dbooks/webview');
   static const _background = Color(0xFF171717);
 
+  static const _pageBackground = Color(0xFFFAF8F3);
+
   final _regionKey = GlobalKey();
   HttpServer? _server;
   Map<String, Uint8List>? _assets;
@@ -43,6 +50,12 @@ class _EpubReaderPageState extends State<EpubReaderPage> {
   String _progressLabel = '';
   List<int>? _lastBounds;
   bool _opening = false;
+  bool _progressDirty = false;
+  int _lastIndex = -1;
+  int? _lastPage;
+  double _lastPct = 0;
+  Timer? _progressTimer;
+  Animation<double>? _routeAnimation;
 
   @override
   void initState() {
@@ -56,13 +69,57 @@ class _EpubReaderPageState extends State<EpubReaderPage> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final animation = ModalRoute.of(context)?.animation;
+    if (!identical(animation, _routeAnimation)) {
+      _routeAnimation?.removeListener(_syncBounds);
+      _routeAnimation = animation;
+      _routeAnimation?.addListener(_syncBounds);
+    }
+  }
+
+  @override
   void dispose() {
+    _routeAnimation?.removeListener(_syncBounds);
+    _routeAnimation = null;
     _channel.setMethodCallHandler(null);
+    _progressTimer?.cancel();
+    _persistProgress();
     unawaited(_hideNative());
     final server = _server;
     _server = null;
     unawaited(server?.close(force: true));
     super.dispose();
+  }
+
+  void _scheduleProgressSave() {
+    _progressDirty = true;
+    _progressTimer?.cancel();
+    _progressTimer = Timer(const Duration(milliseconds: 350), () {
+      if (mounted) _persistProgress();
+    });
+  }
+
+  void _persistProgress() {
+    if (!_progressDirty) return;
+    _progressDirty = false;
+    final chapters = widget.novel.chapters;
+    if (chapters.isEmpty || _lastIndex < 0) return;
+    final chapter = _lastIndex.clamp(0, chapters.length - 1);
+    final pct = _lastPct.clamp(0.0, 1.0);
+    unawaited(
+      widget.state.savePosition(
+        novel: widget.novel,
+        chapter: chapter,
+        offset: pct,
+        maximum: 1,
+        width: 1,
+        paragraphIndex: _lastPage,
+        paragraphFraction: 0,
+        contentRevision: 'epub-native-v1',
+      ),
+    );
   }
 
   Future<void> _hideNative() async {
@@ -88,14 +145,41 @@ class _EpubReaderPageState extends State<EpubReaderPage> {
       await _channel.invokeMethod<void>('ensure');
       _syncBounds(force: true);
       final url =
-          'http://127.0.0.1:${server.port}/reader.html?book=/book.epub';
+          'http://127.0.0.1:${server.port}/reader.html?book=/book.epub'
+          '&start=${widget.initialChapter}';
       await _channel.invokeMethod<void>('navigate', {'url': url});
     } catch (error) {
       if (mounted) {
-        setState(() => _hostError = '无法打开 EPUB 阅读器：$error');
+        setState(() => _hostError = '无法打开阅读器：$error');
       }
     }
   }
+
+  /// foliate-js ES modules served by the loopback HTTP server. The paths are
+  /// the URL paths the browser requests (relative imports in view.js), mapped
+  /// to the bundled asset files. Keep this list in sync with the foliate/
+  /// directory in assets/epub_reader/.
+  static const _foliateModules = [
+    'view.js',
+    'epub.js',
+    'epubcfi.js',
+    'progress.js',
+    'overlayer.js',
+    'text-walker.js',
+    'paginator.js',
+    'fixed-layout.js',
+    'mobi.js',
+    'fb2.js',
+    'comic-book.js',
+    'search.js',
+    'tts.js',
+    'footnotes.js',
+    'uri-template.js',
+    'quote-image.js',
+    'dict.js',
+    'vendor/zip.js',
+    'vendor/fflate.js',
+  ];
 
   Future<Map<String, Uint8List>> _loadAssets() async {
     Future<Uint8List> load(String name) async {
@@ -103,16 +187,14 @@ class _EpubReaderPageState extends State<EpubReaderPage> {
       return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
     }
 
-    final results = await Future.wait([
-      load('reader.html'),
-      load('epub.min.js'),
-      load('jszip.min.js'),
-    ]);
-    return {
-      '/reader.html': results[0],
-      '/epub.min.js': results[1],
-      '/jszip.min.js': results[2],
-    };
+    final assets = <String, Uint8List>{'/reader.html': await load('reader.html')};
+    // foliate-js is used as native ES modules (no build step). Load them all
+    // up front so the browser's relative imports resolve against the loopback
+    // server without touching the filesystem at request time.
+    await Future.wait(_foliateModules.map((name) async {
+      assets['/foliate/$name'] = await load('foliate/$name');
+    }));
+    return assets;
   }
 
   Future<void> _serve(HttpRequest request, Map<String, Uint8List> assets) async {
@@ -229,9 +311,12 @@ class _EpubReaderPageState extends State<EpubReaderPage> {
         if (buffer.isNotEmpty) buffer.write('  ·  ');
         buffer.write('${(pct.clamp(0, 1) * 100).round()}%');
       }
+      if (index is int) _lastIndex = index;
+      if (page is int) _lastPage = page;
+      if (pct is num) _lastPct = pct.clamp(0.0, 1.0).toDouble();
+      if (_lastIndex >= 0) _scheduleProgressSave();
       final label = buffer.toString();
-      if (mounted &&
-          (label != _progressLabel || _hostError != null)) {
+      if (mounted && (label != _progressLabel || _hostError != null)) {
         setState(() {
           _progressLabel = label;
           _hostError = null;
@@ -340,8 +425,10 @@ class _EpubReaderPageState extends State<EpubReaderPage> {
                   return Stack(
                     fit: StackFit.expand,
                     children: [
-                      const ColoredBox(color: _background),
+                      const ColoredBox(color: _pageBackground),
                       SizedBox.expand(key: _regionKey),
+                      if (_hostError != null)
+                        const ColoredBox(color: _pageBackground),
                       if (_hostError != null)
                         Center(
                           child: Padding(
@@ -350,7 +437,7 @@ class _EpubReaderPageState extends State<EpubReaderPage> {
                               _hostError!,
                               textAlign: TextAlign.center,
                               style: const TextStyle(
-                                color: Colors.white70,
+                                color: Color(0xFF5E5A52),
                                 fontSize: 14,
                                 height: 1.6,
                               ),

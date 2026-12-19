@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>EPUB Reader</title>
+<title>书籍阅读器</title>
 <link rel="icon" href="data:,">
 <style>
   html, body {
@@ -11,7 +11,7 @@
     overflow: hidden; background: #faf8f3;
     -webkit-user-select: none; user-select: none;
   }
-  #viewer { position: absolute; inset: 0; }
+  foliate-view { position: absolute; inset: 0; display: block; }
   #status {
     position: absolute; inset: 0; z-index: 5;
     display: flex; align-items: center; justify-content: center;
@@ -27,223 +27,206 @@
     color: #8a8377; background: rgba(250, 248, 243, .82);
     padding: 4px 9px; border-radius: 10px; pointer-events: none;
   }
+  foliate-view::part(head), foliate-view::part(foot) {
+    color: #8a8377;
+    font: 12px "Segoe UI", "Microsoft YaHei", sans-serif;
+  }
 </style>
 </head>
 <body>
-<div id="viewer"></div>
 <div id="zone-left" class="zone"></div>
 <div id="zone-right" class="zone"></div>
 <div id="progress"></div>
-<div id="status">正在打开 EPUB…</div>
-<script src="jszip.min.js"></script>
-<script src="epub.min.js"></script>
-<script>
-(function () {
-  'use strict';
+<div id="status">正在打开书籍…</div>
+<script type="module">
+import './foliate/view.js';
 
-  var statusEl = document.getElementById('status');
-  var progressEl = document.getElementById('progress');
-  var book = null;
-  var rendition = null;
-  var turning = false;
-  var revealed = false;
-  var lastWheelTurn = 0;
-  var pendingWheel = 0;
+const statusEl = document.getElementById('status');
+const progressEl = document.getElementById('progress');
 
-  function post(payload) {
-    try {
-      if (window.chrome && window.chrome.webview) {
-        window.chrome.webview.postMessage(JSON.stringify(payload));
-      }
-    } catch (e) { /* host absent (plain browser preview) */ }
-  }
+let view = null;
+let revealed = false;
+let turning = false;
+let lastWheelTurn = 0;
+let pendingWheel = 0;
+let totalSections = 0;
 
-  function showError(message) {
-    statusEl.style.display = 'flex';
-    statusEl.textContent = message;
-    post({ type: 'error', message: String(message) });
-  }
-
-  function reveal() {
-    if (revealed) return;
-    revealed = true;
-    statusEl.style.display = 'none';
-  }
-
-  window.addEventListener('error', function (event) {
-    post({ type: 'js-error', message: String(event.message || event.error) });
-  });
-  window.addEventListener('unhandledrejection', function (event) {
-    var reason = event.reason;
-    post({
-      type: 'js-error',
-      message: String((reason && (reason.stack || reason.message)) || reason)
-    });
-  });
-
-  var params = new URLSearchParams(location.search);
-  var bookUrl = params.get('book');
-  if (!bookUrl) {
-    showError('缺少书籍文件');
-    return;
-  }
-  if (typeof ePub !== 'function') {
-    showError('阅读器脚本未能加载');
-    return;
-  }
-
-  function currentViewport() {
-    return {
-      width: Math.max(200, window.innerWidth || document.documentElement.clientWidth || 800),
-      height: Math.max(200, window.innerHeight || document.documentElement.clientHeight || 600)
-    };
-  }
-
-  function turn(direction) {
-    if (!rendition || turning) return;
-    turning = true;
-    var action;
-    try {
-      action = direction > 0 ? rendition.next() : rendition.prev();
-    } catch (e) {
-      turning = false;
-      return;
-    }
-    Promise.resolve(action).catch(function () {}).then(function () {
-      setTimeout(function () { turning = false; }, 70);
-    });
-  }
-
-  function handleKey(event) {
-    if (!event || event.defaultPrevented) return;
-    if (event.ctrlKey || event.metaKey || event.altKey) return;
-    var key = event.key;
-    if (key === 'Escape') {
-      post({ type: 'exit' });
-      event.preventDefault();
-      return;
-    }
-    var forward = key === 'ArrowRight' || key === 'ArrowDown' ||
-      key === 'PageDown' || (key === ' ' && !event.shiftKey);
-    var backward = key === 'ArrowLeft' || key === 'ArrowUp' ||
-      key === 'PageUp' || (key === ' ' && event.shiftKey);
-    if (forward) {
-      turn(1);
-      event.preventDefault();
-    } else if (backward) {
-      turn(-1);
-      event.preventDefault();
-    } else if (key === 'Home') {
-      try { rendition.display(); } catch (e) {}
-      event.preventDefault();
-    } else if (key === 'End') {
-      try {
-        if (book && book.spine && book.spine.length > 0) {
-          var last = book.spine.get(book.spine.length - 1);
-          if (last && last.href) rendition.display(last.href);
-        }
-      } catch (e) {}
-      event.preventDefault();
-    }
-  }
-
-  function handleClick(event, win) {
-    if (!event || !win) return;
-    try {
-      var selection = win.getSelection && win.getSelection();
-      if (selection && String(selection).trim()) return;
-    } catch (e) {}
-    var width = win.innerWidth || currentViewport().width;
-    var x = typeof event.clientX === 'number' ? event.clientX : -1;
-    if (x < 0) return;
-    if (x < width * 0.28) {
-      turn(-1);
-    } else if (x > width * 0.72) {
-      turn(1);
-    }
-  }
-
-  function handleWheel(event) {
-    if (!event) return;
-    var delta = event.deltaY || 0;
-    if (Math.abs(delta) < 4) return;
-    pendingWheel += delta;
-    var now = Date.now();
-    if (Math.abs(pendingWheel) < 18) return;
-    if (now - lastWheelTurn < 320) return;
-    var direction = pendingWheel > 0 ? 1 : -1;
-    pendingWheel = 0;
-    lastWheelTurn = now;
-    turn(direction);
-  }
-
-  var viewport = currentViewport();
+function post(payload) {
   try {
-    book = ePub(bookUrl);
-  } catch (error) {
-    showError('无法打开这本 EPUB：' + (error && (error.message || error) || '未知错误'));
+    if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage(JSON.stringify(payload));
+    }
+  } catch (e) { /* host absent (plain browser preview) */ }
+}
+
+function showError(message) {
+  statusEl.style.display = 'flex';
+  statusEl.textContent = message;
+  post({ type: 'error', message: String(message) });
+}
+
+function reveal() {
+  if (revealed) return;
+  revealed = true;
+  statusEl.style.display = 'none';
+}
+
+window.addEventListener('error', function (event) {
+  post({ type: 'js-error', message: String(event.message || event.error) });
+});
+window.addEventListener('unhandledrejection', function (event) {
+  var reason = event.reason;
+  post({
+    type: 'js-error',
+    message: String((reason && (reason.stack || reason.message)) || reason)
+  });
+});
+
+const params = new URLSearchParams(location.search);
+const bookUrl = params.get('book');
+const parsedStart = parseInt(params.get('start') || '0', 10);
+const startIndex = isNaN(parsedStart) ? 0 : Math.max(0, parsedStart);
+if (!bookUrl) {
+  showError('缺少书籍文件');
+  throw new Error('missing book');
+}
+
+function turn(direction) {
+  if (!view || turning) return;
+  turning = true;
+  var action;
+  try {
+    action = direction > 0 ? view.next() : view.prev();
+  } catch (e) {
+    turning = false;
     return;
   }
-  statusEl.textContent = '正在解析 EPUB…';
-
-  book.ready.then(function () {
-    statusEl.textContent = '正在排版…';
-    rendition = book.renderTo('viewer', {
-      width: viewport.width,
-      height: viewport.height,
-      flow: 'paginated',
-      spread: 'none',
-      minSpreadWidth: 999999,
-      allowScriptedContent: false
-    });
-
-    rendition.hooks.content.register(function (contents) {
-      if (!contents || !contents.document) return;
-      contents.document.addEventListener('keydown', handleKey);
-      contents.document.addEventListener('click', function (event) {
-        handleClick(event, contents.window || window);
-      });
-      contents.document.addEventListener('wheel', handleWheel, { passive: true });
-    });
-
-    rendition.on('relocated', function (location) {
-      reveal();
-      var start = (location && location.start) || {};
-      var index = typeof start.index === 'number' ? start.index : 0;
-      var spineLength = (book.spine && book.spine.length) || 0;
-      var pct = typeof start.percentage === 'number' ? start.percentage : null;
-      var displayed = start.displayed;
-      var label = '';
-      if (spineLength > 0) label = (index + 1) + ' / ' + spineLength;
-      if (displayed && displayed.total > 1) {
-        label += (label ? '  ·  ' : '') + displayed.page + ' / ' + displayed.total;
-      }
-      if (pct !== null) label += '  ·  ' + Math.round(pct * 100) + '%';
-      progressEl.textContent = label;
-      post({
-        type: 'relocated',
-        index: index,
-        spineLength: spineLength,
-        page: displayed ? displayed.page : null,
-        pageTotal: displayed ? displayed.total : null,
-        percentage: pct
-      });
-    });
-
-    if (book.loaded && book.loaded.metadata) {
-      book.loaded.metadata.then(function (meta) {
-        post({
-          type: 'meta',
-          title: meta && meta.title ? String(meta.title) : '',
-          author: meta && meta.creator ? String(meta.creator) : ''
-        });
-      }).catch(function () {});
-    }
-
-    return rendition.display();
-  }).catch(function (error) {
-    showError('无法打开这本 EPUB：' + (error && (error.message || error) || '未知错误'));
+  Promise.resolve(action).catch(function () {}).then(function () {
+    setTimeout(function () { turning = false; }, 70);
   });
+}
+
+function handleKey(event) {
+  if (!event || event.defaultPrevented) return;
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  var key = event.key;
+  if (key === 'Escape') {
+    post({ type: 'exit' });
+    event.preventDefault();
+    return;
+  }
+  var forward = key === 'ArrowRight' || key === 'ArrowDown' ||
+    key === 'PageDown' || (key === ' ' && !event.shiftKey);
+  var backward = key === 'ArrowLeft' || key === 'ArrowUp' ||
+    key === 'PageUp' || (key === ' ' && event.shiftKey);
+  if (forward) {
+    turn(1);
+    event.preventDefault();
+  } else if (backward) {
+    turn(-1);
+    event.preventDefault();
+  } else if (key === 'Home') {
+    try { view.goTo(0); } catch (e) {}
+    event.preventDefault();
+  } else if (key === 'End') {
+    try { view.goTo(totalSections > 0 ? totalSections - 1 : 0); } catch (e) {}
+    event.preventDefault();
+  }
+}
+
+function handleClick(event, win) {
+  if (!event || !win) return;
+  try {
+    var selection = win.getSelection && win.getSelection();
+    if (selection && String(selection).trim()) return;
+  } catch (e) {}
+  var width = win.innerWidth || window.innerWidth || 800;
+  var x = typeof event.clientX === 'number' ? event.clientX : -1;
+  if (x < 0) return;
+  if (x < width * 0.28) {
+    turn(-1);
+  } else if (x > width * 0.72) {
+    turn(1);
+  }
+}
+
+function handleWheel(event) {
+  if (!event) return;
+  var delta = event.deltaY || 0;
+  if (Math.abs(delta) < 4) return;
+  pendingWheel += delta;
+  var now = Date.now();
+  if (Math.abs(pendingWheel) < 18) return;
+  if (now - lastWheelTurn < 320) return;
+  var direction = pendingWheel > 0 ? 1 : -1;
+  pendingWheel = 0;
+  lastWheelTurn = now;
+  turn(direction);
+}
+
+function onRelocate(detail) {
+  reveal();
+  if (!detail) return;
+  var section = detail.section || {};
+  var index = typeof section.current === 'number' ? section.current : 0;
+  var spineLength = typeof section.total === 'number' ? section.total : totalSections;
+  var fraction = typeof detail.fraction === 'number' ? detail.fraction : null;
+  var loc = detail.location || {};
+  var page = typeof loc.current === 'number' ? loc.current : null;
+  var pageTotal = typeof loc.total === 'number' ? loc.total : null;
+
+  var label = '';
+  if (spineLength > 0) label = (index + 1) + ' / ' + spineLength;
+  if (page !== null && pageTotal !== null && pageTotal > 1) {
+    label += (label ? '  ·  ' : '') + page + ' / ' + pageTotal;
+  }
+  if (fraction !== null) label += '  ·  ' + Math.round(fraction * 100) + '%';
+  progressEl.textContent = label;
+
+  post({
+    type: 'relocated',
+    index: index,
+    spineLength: spineLength,
+    page: page,
+    pageTotal: pageTotal,
+    percentage: fraction
+  });
+}
+
+async function boot() {
+  statusEl.textContent = '正在解析书籍…';
+  view = document.createElement('foliate-view');
+  document.body.insertBefore(view, document.getElementById('zone-left'));
+
+  view.addEventListener('relocate', function (e) { onRelocate(e.detail); });
+  view.addEventListener('load', function (e) {
+    var doc = e.detail && e.detail.doc;
+    if (doc) {
+      doc.addEventListener('keydown', handleKey);
+      doc.addEventListener('click', function (ev) { handleClick(ev, e.detail.window || window); });
+      doc.addEventListener('wheel', handleWheel, { passive: true });
+    }
+  });
+
+  statusEl.textContent = '正在排版…';
+  await view.open(bookUrl);
+
+  totalSections = (view.book && view.book.sections) ? view.book.sections.length : 0;
+
+  var meta = (view.book && view.book.metadata) || {};
+  var title = meta.title;
+  if (title && typeof title === 'object') title = Object.values(title)[0];
+  var author = meta.author || meta.creator;
+  if (author && typeof author === 'object') author = Object.values(author)[0];
+  post({
+    type: 'meta',
+    title: title ? String(title) : '',
+    author: author ? String(author) : ''
+  });
+
+  if (startIndex > 0 && totalSections > startIndex) {
+    try { await view.goTo(startIndex); } catch (e) { /* fall through to first page */ }
+  }
 
   document.getElementById('zone-left').addEventListener('click', function () { turn(-1); });
   document.getElementById('zone-right').addEventListener('click', function () { turn(1); });
@@ -251,16 +234,12 @@
   window.addEventListener('wheel', handleWheel, { passive: true });
   window.addEventListener('contextmenu', function (event) { event.preventDefault(); });
 
-  var resizeTimer = 0;
-  window.addEventListener('resize', function () {
-    clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(function () {
-      if (!rendition) return;
-      var size = currentViewport();
-      try { rendition.resize(size.width, size.height); } catch (e) {}
-    }, 120);
-  });
-})();
+  reveal();
+}
+
+boot().catch(function (error) {
+  showError('无法打开这本书：' + (error && (error.message || error) || '未知错误'));
+});
 </script>
 </body>
 </html>

@@ -466,16 +466,19 @@ class BookDocuments {
   }
 
   /// Existing TXT/EPUB/Kindle callers keep their original, platform-independent
-  /// path. Kindle is converted to EPUB by the Dart importer; ZIP yields a batch
-  /// of staged originals.
+  /// path. Kindle is converted by the Dart importer (to EPUB for the Windows
+  /// WebView2 reader); ZIP yields a batch of staged originals.
   Future<List<BookDocumentSelection>> prepareBook(
     BookDocumentSelection book,
   ) async {
     if (book.error != null ||
         book.path == null && book.reference == null ||
-        RegExp(r'\.(txt|epub|pdf)$', caseSensitive: false).hasMatch(book.name)) {
-      // PDF passes through untouched: the library stores the original file and
-      // the native PDF reader renders pages on demand.
+        RegExp(
+          r'\.(txt|epub|pdf|mobi|azw|azw3|prc)$',
+          caseSensitive: false,
+        ).hasMatch(book.name)) {
+      // PDF keeps its original file for the native viewer; TXT/EPUB/Kindle
+      // are handled directly by the Dart importer.
       return [book];
     }
     try {

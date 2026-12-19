@@ -4,6 +4,7 @@ import 'dart:math';
 import 'dart:typed_data' show BytesBuilder;
 
 import 'package:archive/archive.dart';
+import 'package:charset/charset.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:kindle_unpack/kindle_unpack.dart';
@@ -28,6 +29,8 @@ import 'local_book_series.dart';
 import 'epub_image_styles.dart';
 import 'personal_images.dart';
 import 'local_text_import.dart';
+import 'local_text_epub.dart';
+import 'local_kindle_epub.dart';
 import 'local_text_rules.dart' show defaultLocalHeadingCandidate;
 import 'local_text_storage.dart';
 import 'local_text_reference.dart';
@@ -219,6 +222,23 @@ ImportedBook parseLocalBook(
   );
 }
 
+/// UTF-8 first, GBK fallback: mirrors the Windows TXT decode contract for
+/// callers that hand over raw bytes instead of a decoded file.
+String _decodeDesktopTextBytes(List<int> bytes) {
+  if (bytes.isEmpty) return '';
+  if (bytes.length >= 3 &&
+      bytes[0] == 0xEF &&
+      bytes[1] == 0xBB &&
+      bytes[2] == 0xBF) {
+    return utf8.decode(bytes.sublist(3), allowMalformed: true);
+  }
+  try {
+    return utf8.decode(bytes);
+  } on FormatException {
+    return gbk.decode(bytes, allowMalformed: true);
+  }
+}
+
 void _validateInput(String name, int size) {
   if (size <= 0) throw const FormatException('文件为空，请重新下载原书');
   final lower = name.toLowerCase();
@@ -240,10 +260,20 @@ void _validateInput(String name, int size) {
 }
 
 class _QuickEpubMeta {
-  const _QuickEpubMeta(this.title, this.author, this.coverExt, this.coverBytes);
+  const _QuickEpubMeta(
+    this.title,
+    this.author,
+    this.coverExt,
+    this.coverBytes,
+    this.chapters,
+  );
   final String title, author;
   final String? coverExt;
   final Uint8List? coverBytes;
+
+  /// One title per spine item (index matches the EPUB spine), read from the
+  /// navigation document or NCX. Falls back to generic chapter names.
+  final List<String> chapters;
 }
 
 /// Reads only container.xml, the package document and the cover image.
@@ -318,7 +348,7 @@ _QuickEpubMeta _readQuickEpubMeta(Archive archive) {
       '';
   final title = field('title');
   final author = field('creator');
-  final items = <String, ({String path, String props})>{};
+  final items = <String, ({String path, String props, String mediaType})>{};
   for (final item in elements.where((e) => e.name.local == 'item')) {
     final id = item.getAttribute('id'), href = item.getAttribute('href');
     if (id == null || href == null) continue;
@@ -326,11 +356,106 @@ _QuickEpubMeta _readQuickEpubMeta(Archive archive) {
       items[id] = (
         path: resolve(opfPath, href),
         props: item.getAttribute('properties') ?? '',
+        mediaType: item.getAttribute('media-type') ?? '',
       );
     } on FormatException {
       // Optional remote asset: irrelevant for metadata and the local cover.
     }
   }
+  // Spine order drives both the directory and the reader's chapter target.
+  final spinePaths = <String>[];
+  for (final itemref in elements.where((e) => e.name.local == 'itemref')) {
+    final idref = itemref.getAttribute('idref');
+    final item = idref == null ? null : items[idref];
+    if (item != null) spinePaths.add(item.path);
+  }
+  final tocTitles = <String, String>{};
+  String? navPath;
+  for (final item in items.values) {
+    if (item.props.split(RegExp(r'\s+')).contains('nav')) {
+      navPath = item.path;
+      break;
+    }
+  }
+  if (navPath != null) {
+    final navSource = read(navPath);
+    if (navSource != null) {
+      try {
+        final document = html.parse(navSource);
+        final navs = document.querySelectorAll('nav');
+        html.Element? tocNav;
+        for (final nav in navs) {
+          final type = nav.attributes['epub:type'] ?? nav.attributes['type'];
+          if (type != null && type.split(RegExp(r'\s+')).contains('toc')) {
+            tocNav = nav;
+            break;
+          }
+        }
+        tocNav ??= navs.isEmpty ? null : navs.first;
+        if (tocNav != null) {
+          for (final anchor in tocNav.querySelectorAll('a')) {
+            final href = anchor.attributes['href'];
+            final label = anchor.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+            if (href == null || label.isEmpty) continue;
+            try {
+              final path = resolve(navPath, href).split('#').first;
+              tocTitles.putIfAbsent(path, () => label);
+            } on FormatException {
+              // External or malformed links do not belong to this spine.
+            }
+          }
+        }
+      } catch (_) {
+        // Fall back to the NCX document below.
+      }
+    }
+  }
+  if (tocTitles.isEmpty) {
+    ({String path, String props, String mediaType})? ncxItem;
+    for (final item in items.values) {
+      if (item.mediaType == 'application/x-dtbncx+xml' ||
+          item.path.toLowerCase().endsWith('.ncx')) {
+        ncxItem = item;
+        break;
+      }
+    }
+    final ncxSource = ncxItem == null ? null : read(ncxItem.path);
+    if (ncxItem != null && ncxSource != null) {
+      try {
+        final ncx = XmlDocument.parse(ncxSource);
+        final ncxElements = ncx.descendants.whereType<XmlElement>().toList();
+        for (final point in ncxElements.where(
+          (e) => e.name.local == 'navPoint',
+        )) {
+          final label = point.descendants
+              .whereType<XmlElement>()
+              .where((e) => e.name.local == 'text')
+              .firstOrNull
+              ?.innerText
+              .replaceAll(RegExp(r'\s+'), ' ')
+              .trim();
+          final src = point.descendants
+              .whereType<XmlElement>()
+              .where((e) => e.name.local == 'content')
+              .firstOrNull
+              ?.getAttribute('src');
+          if (label == null || label.isEmpty || src == null) continue;
+          try {
+            final path = resolve(ncxItem.path, src).split('#').first;
+            tocTitles.putIfAbsent(path, () => label);
+          } on FormatException {
+            // Ignore malformed navigation targets.
+          }
+        }
+      } catch (_) {
+        // A broken NCX never blocks importing the book itself.
+      }
+    }
+  }
+  final chapters = <String>[
+    for (var i = 0; i < spinePaths.length; i++)
+      tocTitles[spinePaths[i]] ?? '第 ${i + 1} 章',
+  ];
   String? coverPath;
   final metaCover = elements
       .where(
@@ -367,13 +492,14 @@ _QuickEpubMeta _readQuickEpubMeta(Archive archive) {
           author,
           ext,
           readLocalBookArchiveEntry(file),
+          chapters,
         );
       } catch (_) {
         // A broken cover never blocks importing the book itself.
       }
     }
   }
-  return _QuickEpubMeta(title, author, null, null);
+  return _QuickEpubMeta(title, author, null, null, chapters);
 }
 
 Novel _novel(
@@ -1650,9 +1776,17 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
   final isPdf = lowerName.endsWith('.pdf');
   final isEpub = lowerName.endsWith('.epub');
   final isText = lowerName.endsWith('.txt');
-  // Windows renders EPUB natively in WebView2; Android/iOS keep the text
-  // conversion pipeline untouched.
+  final isKindle = RegExp(
+    r'\.(mobi|azw|azw3|prc)$',
+    caseSensitive: false,
+  ).hasMatch(lowerName);
+  // Windows renders EPUB natively in WebView2; TXT and Kindle books are
+  // packaged into a minimal EPUB at import time and use the same reader.
+  // Android/iOS keep the text conversion pipeline untouched.
   final isNativeEpub = isEpub && LocalPlatform.windows;
+  final isNativeText = isText && LocalPlatform.windows;
+  final isNativeKindle = isKindle && LocalPlatform.windows;
+  final isWebReader = isNativeEpub || isNativeText || isNativeKindle;
   final direct = job.linkedOriginal?['direct'] == true;
   if (direct && !job.freshOriginal && job.linkedOriginal!['digest'] != digest) {
     throw const FormatException('原文件已变化，请重新选择原文件');
@@ -1686,6 +1820,7 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
   if (await staging.exists()) await staging.delete(recursive: true);
   await staging.create(recursive: true);
   LocalDocumentBuffer? buffer;
+  var originalWritten = false;
   try {
     final media = <String, String>{};
     late ImportedBook parsed;
@@ -1738,9 +1873,103 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
           id,
           meta.title.isEmpty ? baseName : meta.title,
           meta.author,
-          const [NovelChapter('EPUB', '', id: 1)],
+          [
+            for (var i = 0; i < (meta.chapters.isEmpty ? 1 : meta.chapters.length); i++)
+              NovelChapter(
+                meta.chapters.isEmpty ? '正文' : meta.chapters[i],
+                '',
+                id: i + 1,
+              ),
+          ],
           cover: coverName == null ? null : 'wenku-local://$id/$coverName',
           summary: '本地 EPUB 原文件，使用内置网页引擎阅读。',
+        ),
+        digest,
+        const [],
+        const {},
+      );
+    } else if (isNativeText) {
+      // Package the decoded TXT as a minimal EPUB so the WebView2 reader can
+      // paginate it without the legacy Flutter reader. Nothing else is stored.
+      final baseName = job.name
+          .replaceAll('\\', '/')
+          .split('/')
+          .last
+          .replaceFirst(RegExp(r'\.txt$', caseSensitive: false), '');
+      final Stream<String> textStream;
+      if (job.text != null) {
+        textStream = Stream<String>.value(job.text!);
+      } else if (job.input?.text != null) {
+        textStream = Stream<String>.value(job.input!.text!);
+      } else if (job.decodedPath != null) {
+        textStream = File(job.decodedPath!).openRead().transform(utf8.decoder);
+      } else if (file != null) {
+        final bytes = await file.readAsBytes();
+        textStream = Stream<String>.value(_decodeDesktopTextBytes(bytes));
+      } else {
+        textStream = Stream<String>.value(
+          _decodeDesktopTextBytes(job.input!.bytes),
+        );
+      }
+      final textTitles = await writeTextAsEpub(
+        textStream,
+        title: baseName,
+        outputPath: '${staging.path}/original',
+        options: options,
+      );
+      originalWritten = true;
+      parsed = ImportedBook(
+        _novel(
+          id,
+          baseName,
+          '',
+          [
+            for (var i = 0; i < textTitles.length; i++)
+              NovelChapter(textTitles[i], '', id: i + 1),
+          ],
+          summary: '本地 TXT 已转换为 EPUB 排版格式，由内置网页引擎阅读。',
+        ),
+        digest,
+        const [],
+        const {},
+      );
+    } else if (isNativeKindle) {
+      // Convert Kindle formats to EPUB once at import; the reader only ever
+      // sees a normal EPUB afterwards. Our converter resolves MOBI7 image
+      // references and page breaks into well-formed XHTML pages.
+      final bytes = job.input?.bytes ?? await file!.readAsBytes();
+      final KindleEpubResult converted;
+      try {
+        converted = await writeKindleAsEpub(
+          bytes,
+          outputPath: '${staging.path}/original',
+          assetDirectory: staging.path,
+        );
+      } catch (_) {
+        throw const FormatException('无法解析这本 Kindle 书籍，可能已加密或文件损坏');
+      }
+      originalWritten = true;
+      final baseName = job.name
+          .replaceAll('\\', '/')
+          .split('/')
+          .last
+          .replaceFirst(
+            RegExp(r'\.(mobi|azw|azw3|prc)$', caseSensitive: false),
+            '',
+          );
+      parsed = ImportedBook(
+        _novel(
+          id,
+          converted.title.isEmpty ? baseName : converted.title,
+          converted.author,
+          [
+            for (var i = 0; i < converted.chapters.length; i++)
+              NovelChapter(converted.chapters[i], '', id: i + 1),
+          ],
+          cover: converted.coverName == null
+              ? null
+              : 'wenku-local://$id/${converted.coverName}',
+          summary: '本地 Kindle 书籍已转换为 EPUB，由内置网页引擎阅读。',
         ),
         digest,
         const [],
@@ -1855,7 +2084,7 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
         ],
       'encoding': text == null && job.decodedPath == null ? 'utf8' : 'decoded',
       if (isPdf) 'format': 'pdf',
-      if (isNativeEpub) 'format': 'epub-native',
+      if (isWebReader) 'format': 'epub-native',
       'parser': isPdf ? 4 : (options.inlineEpubImages ? 3 : 2),
       'imageSizing': 1,
       if (isEpub && !isNativeEpub) 'richText': 2,
@@ -1875,6 +2104,8 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
     };
     if (direct) {
       // The live descriptor belongs to the importer; no original is copied.
+    } else if (originalWritten) {
+      // Native readers store their own payload (EPUB) as `original`.
     } else if (file == null) {
       await File(
         '${staging.path}/original',
@@ -1882,7 +2113,10 @@ Future<_ImportedFile> _importOriginal(_ImportJob job) async {
     } else {
       await file.copy('${staging.path}/original');
     }
-    if (text != null) {
+    if (isNativeText) {
+      // The decoded source is already packaged into the EPUB; nothing else to
+      // keep for the legacy reader.
+    } else if (text != null) {
       writeCompressedLocalText(File('${staging.path}/decoded.txt'), text);
     } else if (job.decodedPath != null) {
       final decoded = File(job.decodedPath!);
@@ -2264,8 +2498,8 @@ class LocalBookStore extends ChangeNotifier
     return '${directory.path}/$id/original';
   }
 
-  /// Whether this local book is an EPUB kept as its original file for the
-  /// Windows WebView2 reader.
+  /// Whether this local book is served to the WebView2 reader as EPUB bytes
+  /// (native EPUB, TXT packaged as EPUB, or Kindle converted to EPUB).
   bool isNativeEpubBook(int id) => _sources[id]?['format'] == 'epub-native';
 
   /// Path of the stored original EPUB for native reading, or null.

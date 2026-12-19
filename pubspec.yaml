@@ -103,6 +103,8 @@ flutter:
     - assets/report/
     - assets/reading_art/
     - assets/epub_reader/
+    - assets/epub_reader/foliate/
+    - assets/epub_reader/foliate/vendor/
     - assets/fonts/OFL-BarlowCondensed.txt
     - assets/fonts/OFL-NotoSerifSC.txt
     - assets/fonts/OFL-SourceHanSerif.txt

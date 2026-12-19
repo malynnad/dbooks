@@ -1550,34 +1550,14 @@ void openDetail(
   bool forceDetails = false,
   ReadingEntry entry = ReadingEntry.discovery,
 }) {
-  if (repository is OfflineNovelRepository && !forceDetails) {
-    final local = repository.local;
-    final pdf = local?.pdfPath(novel.id);
-    if (local != null && pdf != null && File(pdf).existsSync()) {
-      unawaited(
-        pushNovelPage<void>(
-          context,
-          PdfReaderPage(novel: novel, state: state, path: pdf),
-          reduceMotion: state.reduceMotion,
-          slot: ('pdf-reader', novel.id),
-        ),
-      );
-      return;
-    }
-    final epub = local?.nativeEpubPath(novel.id);
-    if (local != null && epub != null && File(epub).existsSync()) {
-      unawaited(
-        pushNovelPage<void>(
-          context,
-          EpubReaderPage(novel: novel, state: state, path: epub),
-          reduceMotion: state.reduceMotion,
-          slot: ('epub-reader', novel.id),
-        ),
-      );
-      return;
-    }
-  }
-  if (state.directReadingOn(entry) && !forceDetails) {
+  // Native Windows readers (PDF and WebView2 EPUB/MOBI/TXT) always go through
+  // the detail page first, so the directory and metadata are available and the
+  // chosen directory row can be used as the reader's starting point.
+  final local = repository is OfflineNovelRepository ? repository.local : null;
+  final nativeLocal =
+      local != null &&
+      (local.isPdfBook(novel.id) || local.isNativeEpubBook(novel.id));
+  if (!nativeLocal && state.directReadingOn(entry) && !forceDetails) {
     unawaited(
       pushNovelPage<void>(
         context,
@@ -4176,6 +4156,8 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
   final Set<String> _expandedVolumes = {};
   final Set<String> _directoryVolumeKeys = {};
   int? _directoryBook;
+  List<NovelChapter>? _pdfChapters;
+  Novel? _pdfNovel;
 
   List<({NovelVolume? volume, int? chapter})> _directory() {
     // Provisional cached chapters can predate volume metadata. Wait for the
@@ -4216,11 +4198,16 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
     ];
   }
 
-  Novel get novel =>
+  Novel get _sourceNovel =>
       isLocalBook(widget.novel.id) && repository is OfflineNovelRepository
       ? (repository as OfflineNovelRepository).local?.book(widget.novel.id) ??
             widget.novel
       : widget.novel;
+  Novel get novel {
+    final cached = _pdfNovel;
+    if (cached != null && cached.id == widget.novel.id) return cached;
+    return _sourceNovel;
+  }
   LibraryState get state => widget.state;
   NovelRepository get repository => widget.repository;
   Object? get coverHeroTag => widget.coverHeroTag;
@@ -4246,6 +4233,34 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
         setState(_directoryReflow.finish);
       }
     });
+    _maybeLoadPdfDirectory();
+  }
+
+  Future<void> _maybeLoadPdfDirectory() async {
+    final repo = widget.repository;
+    if (repo is! OfflineNovelRepository) return;
+    final path = repo.local?.pdfPath(widget.novel.id);
+    if (path == null || !File(path).existsSync()) return;
+    final existing = widget.novel.chapters;
+    if (_pdfChapters != null ||
+        (existing.length > 1 && existing.any((c) => c.title != 'PDF'))) {
+      return;
+    }
+    try {
+      final titles = await loadPdfDirectoryTitles(path);
+      if (!mounted || titles.isEmpty) return;
+      final chapters = [
+        for (var i = 0; i < titles.length; i++)
+          NovelChapter(titles[i], '', id: i + 1),
+      ];
+      setState(() {
+        _pdfChapters = chapters;
+        _pdfNovel = _sourceNovel.withChapters(chapters);
+      });
+    } catch (_) {
+      // A damaged or unusual PDF keeps its placeholder entry; the reader
+      // still reports any loading error itself.
+    }
   }
 
   void _changeDirectory(VoidCallback change) {
@@ -5465,6 +5480,39 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
     if (_readerOpening || !mounted || !context.mounted) return;
     _readerOpening = true;
     try {
+      final local = repository is OfflineNovelRepository
+          ? (repository as OfflineNovelRepository).local
+          : null;
+      final pdf = local?.pdfPath(novel.id);
+      if (pdf != null && File(pdf).existsSync()) {
+        await pushNovelPage<void>(
+          context,
+          PdfReaderPage(
+            novel: novel,
+            state: state,
+            path: pdf,
+            initialChapter: chapter,
+          ),
+          reduceMotion: state.reduceMotion,
+          slot: ('pdf-reader', novel.id),
+        );
+        return;
+      }
+      final epub = local?.nativeEpubPath(novel.id);
+      if (epub != null && File(epub).existsSync()) {
+        await pushNovelPage<void>(
+          context,
+          EpubReaderPage(
+            novel: novel,
+            state: state,
+            path: epub,
+            initialChapter: chapter,
+          ),
+          reduceMotion: state.reduceMotion,
+          slot: ('epub-reader', novel.id),
+        );
+        return;
+      }
       await pushNovelPage<void>(
         context,
         ReaderPage(

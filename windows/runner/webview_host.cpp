@@ -116,6 +116,34 @@ struct WebviewHost::Impl : public std::enable_shared_from_this<Impl> {
   bool has_message_token = false;
   bool has_window_token = false;
   bool has_navigation_token = false;
+  bool keep_on_top_timer = false;
+
+  // WebView2 creates a direct child window of |parent| that hosts its content.
+  HWND FindWebviewChild() const {
+    if (!parent || !::IsWindow(parent)) return nullptr;
+    for (HWND child = ::GetWindow(parent, GW_CHILD); child;
+         child = ::GetWindow(child, GW_HWNDNEXT)) {
+      wchar_t name[64] = {0};
+      if (::GetClassNameW(child, name, 64) <= 0) continue;
+      if (std::wstring(name) == L"Chrome_WidgetWin_0") return child;
+    }
+    return nullptr;
+  }
+
+  void SetKeepOnTopTimer(bool enabled) {
+    if (enabled) {
+      if (!keep_on_top_timer && parent && ::IsWindow(parent)) {
+        keep_on_top_timer =
+            ::SetTimer(parent, WebviewHost::kKeepOnTopTimerId, 200, nullptr) !=
+            0;
+      }
+    } else if (keep_on_top_timer) {
+      if (parent && ::IsWindow(parent)) {
+        ::KillTimer(parent, WebviewHost::kKeepOnTopTimerId);
+      }
+      keep_on_top_timer = false;
+    }
+  }
 
   void Notify(const std::string& message) {
     if (on_message) on_message(message);
@@ -128,11 +156,36 @@ struct WebviewHost::Impl : public std::enable_shared_from_this<Impl> {
            "\"}");
   }
 
+  void KeepOnTop() {
+    if (!ready || !visible || !parent || !::IsWindow(parent)) return;
+    HWND child = FindWebviewChild();
+    if (!child || !::IsWindowVisible(child)) return;
+    HWND top = ::GetWindow(parent, GW_CHILD);
+    if (top == child) return;
+    // Raise only when another visible sibling (the Flutter view) sits above.
+    bool covered = false;
+    for (HWND window = top; window && window != child;
+         window = ::GetWindow(window, GW_HWNDNEXT)) {
+      if (::IsWindowVisible(window)) {
+        covered = true;
+        break;
+      }
+    }
+    if (!covered) return;
+    ::SetWindowPos(child, HWND_TOP, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE |
+                       SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
+  }
+
   void ApplyVisibility() {
     if (!controller) return;
     controller->put_IsVisible(visible ? TRUE : FALSE);
     if (visible) {
       controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+      KeepOnTop();
+      SetKeepOnTopTimer(true);
+    } else {
+      SetKeepOnTopTimer(false);
     }
   }
 
@@ -292,6 +345,7 @@ struct WebviewHost::Impl : public std::enable_shared_from_this<Impl> {
   }
 
   void Release() {
+    SetKeepOnTopTimer(false);
     on_message = nullptr;
     if (webview) {
       if (has_message_token) {
@@ -348,7 +402,13 @@ void WebviewHost::SetBounds(int x, int y, int width, int height, bool visible) {
   impl_->ApplyBounds();
   if (impl_->ready && visible != was_visible) {
     impl_->ApplyVisibility();
+  } else if (impl_->ready && visible) {
+    impl_->KeepOnTop();
   }
+}
+
+void WebviewHost::KeepOnTop() {
+  impl_->KeepOnTop();
 }
 
 void WebviewHost::Navigate(const std::string& url) {
@@ -362,6 +422,7 @@ void WebviewHost::Navigate(const std::string& url) {
 
 void WebviewHost::Hide() {
   impl_->visible = false;
+  impl_->SetKeepOnTopTimer(false);
   if (impl_->controller) {
     impl_->controller->put_IsVisible(FALSE);
   }

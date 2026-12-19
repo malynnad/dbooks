@@ -168,6 +168,7 @@ indexTextChapters(
   String name, {
   LocalImportOptions options = const LocalImportOptions(),
   void Function(int index, String body)? save,
+  void Function(int index, String title, String body)? saveChapter,
 }) async {
   final chapters = <NovelChapter>[];
   final ranges = <List<int>>[];
@@ -197,7 +198,9 @@ indexTextChapters(
       ),
     );
     ranges.add([rangeStart, rangeEnd]);
-    save?.call(chapters.length, paragraphs.join('\n\n'));
+    final body = paragraphs.join('\n\n');
+    save?.call(chapters.length, body);
+    saveChapter?.call(chapters.length, chapters.last.title, body);
     part++;
     length = 0;
     paragraphs.clear();
@@ -220,7 +223,7 @@ indexTextChapters(
     } else {
       if (length == 0) rangeStart = line.start;
       rangeEnd = line.end;
-      if (save != null) paragraphs.add(value);
+      if (save != null || saveChapter != null) paragraphs.add(value);
       length += value.length + 2;
       if (length >= 100000) flush();
     }

@@ -10,6 +10,41 @@ import 'package:pdfrx/pdfrx.dart';
 import 'catalog.dart';
 import 'library_state.dart';
 
+/// Builds a directory for a PDF: outline titles when the document carries
+/// them, otherwise one entry per page ("第 001 页" ...). The index of each
+/// returned title corresponds to the zero-based page number.
+Future<List<String>> loadPdfDirectoryTitles(String path) async {
+  final document = await PdfDocument.openFile(path);
+  try {
+    final count = document.pages.length;
+    if (count <= 0) return const [];
+    final titles = List<String?>.filled(count, null);
+    try {
+      final outline = await document.loadOutline();
+      void visit(List<PdfOutlineNode> nodes) {
+        for (final node in nodes) {
+          final title = node.title.trim();
+          final page = node.dest?.pageNumber;
+          if (title.isNotEmpty && page != null && page >= 1 && page <= count) {
+            titles[page - 1] ??= title;
+          }
+          visit(node.children);
+        }
+      }
+
+      visit(outline);
+    } catch (_) {
+      // Documents without a usable outline still get a page directory.
+    }
+    return [
+      for (var i = 0; i < count; i++)
+        titles[i] ?? '第 ${(i + 1).toString().padLeft(3, '0')} 页',
+    ];
+  } finally {
+    await document.dispose();
+  }
+}
+
 /// Native PDF reader for Windows.
 ///
 /// Opens the stored PDF original directly through pdfrx/PDFium and renders
@@ -22,11 +57,16 @@ class PdfReaderPage extends StatefulWidget {
     required this.novel,
     required this.state,
     required this.path,
+    this.initialChapter,
   });
 
   final Novel novel;
   final LibraryState state;
   final String path;
+
+  /// Zero-based page index chosen in the detail directory. When null the
+  /// reader restores the saved reading position.
+  final int? initialChapter;
 
   @override
   State<PdfReaderPage> createState() => _PdfReaderPageState();
@@ -49,7 +89,10 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
     unawaited(widget.state.rememberNovel(widget.novel));
     final position = widget.state.positionFor(widget.novel.id);
     final storedPage = position?.paragraphIndex;
-    if (storedPage != null) {
+    final chosen = widget.initialChapter;
+    if (chosen != null && chosen >= 0) {
+      _initialPage = chosen + 1;
+    } else if (storedPage != null) {
       _initialPage = storedPage + 1;
     } else {
       _initialPage = 1;
@@ -67,12 +110,16 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
 
   void _persist() {
     if (!_ready || _pageCount <= 0) return;
+    final chapters = widget.novel.chapters;
+    final chapter = chapters.isEmpty
+        ? 0
+        : (_page - 1).clamp(0, chapters.length - 1);
     final maximum = math.max(1, _pageCount - 1);
     final offset = (_page - 1).clamp(0, maximum).toDouble();
     unawaited(
       widget.state.savePosition(
         novel: widget.novel,
-        chapter: 0,
+        chapter: chapter,
         offset: offset,
         maximum: maximum.toDouble(),
         width: 1,
