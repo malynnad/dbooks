@@ -171,3 +171,6 @@ key.properties
 !android/gradlew.bat
 !android/gradle/wrapper/gradle-wrapper.jar
 *.zip
+
+# Installer output
+/dist/

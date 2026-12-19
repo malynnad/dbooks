@@ -58,7 +58,17 @@ flutter pub get
 flutter build windows --release
 ```
 
-产物位于 `build/windows/x64/runner/Release/`，运行 `wenku8_flutter.exe`。
+产物位于 `build/windows/x64/runner/Release/`，运行 `dbooks.exe`。
+
+### 打包成单个 MSI
+
+需要 [WiX Toolset v3](https://github.com/wixtoolset/wix3/releases) 的二进制（解压即用，无需安装），然后：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File installer\build_msi.ps1 -WixBin <wix 解压目录>
+```
+
+脚本会先执行 `flutter build windows --release`，再把 Release 目录下全部文件打进 `dist\dbooks-<版本>-x64.msi`。安装按用户进行（`%LOCALAPPDATA%\Programs\dbooks`），不需要管理员权限，会在开始菜单创建快捷方式；已加 `-SkipBuild` 可跳过构建步骤。
 
 ## 许可证
 

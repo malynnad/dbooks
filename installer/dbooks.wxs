@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <!--
+    dbooks Windows MSI installer definition (WiX Toolset v3).
+    The file list is harvested from build\windows\x64\runner\Release by heat.exe (AppFiles.wxs).
+    Per-user install into %LOCALAPPDATA%\Programs\dbooks, no administrator rights needed.
+  -->
+  <Product Id="*"
+           Name="dbooks"
+           Language="1033"
+           Codepage="1252"
+           Version="$(var.Version)"
+           Manufacturer="org.mewx"
+           UpgradeCode="49c27445-b5f2-483b-9485-8b7025b78b0c">
+    <Package InstallerVersion="500"
+             Compressed="yes"
+             InstallScope="perUser"
+             Platform="x64"
+             Description="dbooks local reader"
+             Comments="dbooks local reader: EPUB / MOBI / TXT / PDF" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of dbooks is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="AppIcon" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/malynnad/dbooks" />
+    <Property Id="ALLUSERS" Secure="yes" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsFolder" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="dbooks" />
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="ApplicationProgramsFolder" Name="dbooks" />
+      </Directory>
+    </Directory>
+
+    <DirectoryRef Id="ApplicationProgramsFolder">
+      <Component Id="StartMenuShortcut" Guid="c4491fbe-65b0-4454-9762-f83ba3c6d861">
+        <Shortcut Id="ApplicationStartMenuShortcut"
+                  Name="dbooks"
+                  Description="dbooks local reader"
+                  Target="[INSTALLFOLDER]dbooks.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="AppIcon" />
+        <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\org.mewx\dbooks"
+                       Name="installed"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="ProductFeature" Title="dbooks" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+
+    <UIRef Id="WixUI_InstallDir" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+  </Product>
+</Wix>
