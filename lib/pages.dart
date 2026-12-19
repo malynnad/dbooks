@@ -15,6 +15,7 @@ import 'app_search_field.dart';
 import 'setting_menu.dart';
 import 'cover_images.dart';
 import 'font_settings_page.dart';
+import 'reader_display_page.dart';
 import 'palette_settings_page.dart';
 import 'my_page.dart';
 import 'illustration_layout_page.dart';
@@ -3279,6 +3280,43 @@ class SettingsPage extends StatelessWidget {
                     child: const AppText(
                       '字体',
                       style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  const ArchiveIcon(CupertinoIcons.chevron_forward, size: 14),
+                ],
+              ),
+            ),
+          ),
+          const Divider(height: 22),
+          JellyTapSurface(
+            key: const ValueKey('settings-reader-display'),
+            onTap: () => pushNovelPage<void>(
+              context,
+              ReaderDisplayPage(state: state),
+              reduceMotion: state.reduceMotion,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Row(
+                children: [
+                  const ArchiveIcon(CupertinoIcons.slider_horizontal_3, size: 21),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: const AppText(
+                      '阅读排版',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  AppText(
+                    '${state.readerSpread.label} · ${state.fontSize.round()} 号',
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
                   ),
                   const SizedBox(width: 8),

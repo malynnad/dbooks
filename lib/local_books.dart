@@ -1796,19 +1796,17 @@ Future<Uint8List?> _renderPdfCoverBytes({
     }
     if (pdf.pages.isEmpty) return null;
     final page = pdf.pages.first;
-    // pdfrx defaults the missing fullHeight to the page height in points, so
-    // passing only fullWidth stretches the bitmap vertically. Derive both
-    // pixel dimensions from the page's aspect ratio to keep the cover intact.
-    const targetWidth = 480;
+    // width/height select a sub-rectangle of the virtual page (so passing only
+    // them renders just the top-left corner), while fullWidth/fullHeight set
+    // the virtual page size the whole page is drawn into. Scale both from the
+    // page's aspect ratio so the cover keeps its proportions and stays whole.
+    const targetWidth = 480.0;
     final pageWidth = page.width <= 0 ? 1.0 : page.width;
     final pageHeight = page.height <= 0 ? 1.0 : page.height;
-    final targetHeight = max(
-      1,
-      (targetWidth * pageHeight / pageWidth).round(),
-    );
+    final targetHeight = max(1.0, targetWidth * pageHeight / pageWidth);
     final image = await page.renderForDisplay(
-      width: targetWidth,
-      height: targetHeight,
+      fullWidth: targetWidth,
+      fullHeight: targetHeight,
       backgroundColor: 0xFFFFFFFF,
       annotationRenderingMode: PdfAnnotationRenderingMode.none,
       pixelSizeThreshold: 1024,

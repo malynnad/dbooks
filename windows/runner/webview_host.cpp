@@ -96,6 +96,19 @@ std::wstring UserDataFolder() {
   return folder;
 }
 
+double WindowScaleFor(HWND window) {
+  using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+  static const GetDpiForWindowFn get_dpi_for_window =
+      reinterpret_cast<GetDpiForWindowFn>(::GetProcAddress(
+          ::GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
+  UINT dpi = 96;
+  if (get_dpi_for_window && window && ::IsWindow(window)) {
+    const UINT value = get_dpi_for_window(window);
+    if (value > 0) dpi = value;
+  }
+  return static_cast<double>(dpi) / 96.0;
+}
+
 }  // namespace
 
 struct WebviewHost::Impl : public std::enable_shared_from_this<Impl> {
@@ -177,8 +190,24 @@ struct WebviewHost::Impl : public std::enable_shared_from_this<Impl> {
                        SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
   }
 
+  // WebView2 defaults its rasterization scale to 1.0, so on a scaled (125% /
+  // 150%) display the page is rasterized at 1x and stretched by the window,
+  // which makes text look blurry and jagged. Match the window DPI instead.
+  void ApplyRasterizationScale() {
+    if (!controller || !parent) return;
+    const double scale = WindowScaleFor(parent);
+    if (scale <= 0) return;
+    // RasterizationScale lives on ICoreWebView2Controller3; older runtimes
+    // simply keep the default (1.0) instead of failing.
+    ComPtr<ICoreWebView2Controller3> controller3;
+    if (SUCCEEDED(controller.As(&controller3)) && controller3) {
+      controller3->put_RasterizationScale(scale);
+    }
+  }
+
   void ApplyVisibility() {
     if (!controller) return;
+    ApplyRasterizationScale();
     controller->put_IsVisible(visible ? TRUE : FALSE);
     if (visible) {
       controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
@@ -190,7 +219,11 @@ struct WebviewHost::Impl : public std::enable_shared_from_this<Impl> {
   }
 
   void ApplyBounds() {
-    if (!controller || !has_bounds) return;
+    if (!controller) return;
+    // Re-applied with every bounds update so moving between monitors with a
+    // different DPI scale keeps the text crisp.
+    ApplyRasterizationScale();
+    if (!has_bounds) return;
     controller->put_Bounds(bounds);
   }
 

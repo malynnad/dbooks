@@ -46,6 +46,7 @@ class _EpubReaderPageState extends State<EpubReaderPage>
 
   final _regionKey = GlobalKey();
   HttpServer? _server;
+  File? _fontFile;
   Map<String, Uint8List>? _assets;
   String? _hostError;
   String _progressLabel = '';
@@ -162,9 +163,32 @@ class _EpubReaderPageState extends State<EpubReaderPage>
       }
       await _channel.invokeMethod<void>('ensure');
       _syncBounds(force: true);
+      File? fontFile;
+      try {
+        fontFile = await widget.state.fonts.fontFileFor(
+          widget.state.readerFontIdFor(widget.novel.id),
+        );
+      } catch (_) {
+        // A broken custom font must never block opening the book.
+        fontFile = null;
+      }
+      if (mounted) _fontFile = fontFile;
+      final query = <String, String>{
+        'book': '/book.epub',
+        'start': '${widget.initialChapter}',
+        'spread': widget.state.readerSpread.name,
+        'fontSize': widget.state
+            .readerFontSizeFor(widget.novel.id)
+            .toStringAsFixed(1),
+        'lineHeight': widget.state
+            .readerLineHeightFor(widget.novel.id)
+            .toStringAsFixed(2),
+        if (fontFile != null)
+          'fontUrl': 'http://127.0.0.1:${server.port}/reader-font',
+      };
       final url =
-          'http://127.0.0.1:${server.port}/reader.html?book=/book.epub'
-          '&start=${widget.initialChapter}';
+          'http://127.0.0.1:${server.port}/reader.html?'
+          '${Uri(queryParameters: query).query}';
       await _channel.invokeMethod<void>('navigate', {'url': url});
     } catch (error) {
       if (mounted) {
@@ -219,6 +243,27 @@ class _EpubReaderPageState extends State<EpubReaderPage>
     final response = request.response;
     try {
       final path = request.uri.path;
+      if (path == '/reader-font') {
+        final file = _fontFile;
+        if (file == null || !await file.exists()) {
+          response.statusCode = HttpStatus.notFound;
+          await response.close();
+          return;
+        }
+        response.statusCode = HttpStatus.ok;
+        response.headers.set(
+          'content-type',
+          file.path.toLowerCase().endsWith('.otf') ? 'font/otf' : 'font/ttf',
+        );
+        response.headers.set('cache-control', 'max-age=3600');
+        // The book iframe may have an opaque origin; allow the face there.
+        response.headers.set('access-control-allow-origin', '*');
+        if (request.method != 'HEAD') {
+          await response.addStream(file.openRead());
+        }
+        await response.close();
+        return;
+      }
       if (path == '/book.epub') {
         final file = File(widget.path);
         final length = await file.length();

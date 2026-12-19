@@ -1,8 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' show FontFeature;
 
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:pdfrx/pdfrx.dart';
@@ -10,6 +8,7 @@ import 'package:pdfrx/pdfrx.dart';
 import 'catalog.dart';
 import 'library_state.dart';
 import 'reader_fullscreen.dart';
+import 'reader_preferences.dart';
 
 /// Builds a directory for a PDF: outline titles when the document carries
 /// them, otherwise one entry per page ("第 001 页" ...). The index of each
@@ -74,7 +73,7 @@ class PdfReaderPage extends StatefulWidget {
 }
 
 class _PdfReaderPageState extends State<PdfReaderPage> {
-  static const _background = Color(0xFF171717);
+  static const _background = Color(0xFFFAF8F3);
 
   final _controller = PdfViewerController();
   int _page = 1;
@@ -85,6 +84,9 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
   double _restoreFraction = 0;
   Timer? _saveTimer;
   final _fullscreen = ReaderFullscreen();
+  bool _chromeVisible = true;
+  Offset? _pointer;
+  Timer? _chromeTimer;
 
   @override
   void initState() {
@@ -102,14 +104,50 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
       _restoreFraction = position?.fraction ?? 0;
     }
     _page = _initialPage;
+    _scheduleChromeHide();
   }
 
   @override
   void dispose() {
     _saveTimer?.cancel();
+    _chromeTimer?.cancel();
     _persist();
     unawaited(_fullscreen.restore());
     super.dispose();
+  }
+
+  /// Reader chrome (progress pill + float buttons) fades out after the pointer
+  /// rests, so a two-page spread is never covered while reading.
+  bool get _pointerOverChrome {
+    final pointer = _pointer;
+    final size = context.size;
+    if (pointer == null || size == null) return false;
+    return pointer.dx >= size.width - 300 && pointer.dy >= size.height - 170;
+  }
+
+  void _scheduleChromeHide() {
+    _chromeTimer?.cancel();
+    if (_pointerOverChrome) return;
+    _chromeTimer = Timer(const Duration(milliseconds: 2200), () {
+      if (mounted) setState(() => _chromeVisible = false);
+    });
+  }
+
+  void _showChrome(Offset position) {
+    _pointer = position;
+    _chromeTimer?.cancel();
+    if (!_chromeVisible) setState(() => _chromeVisible = true);
+    _scheduleChromeHide();
+  }
+
+  bool get _doublePages {
+    if (!mounted) return false;
+    return switch (widget.state.readerSpread) {
+      ReaderSpread.single => false,
+      ReaderSpread.double => true,
+      ReaderSpread.auto =>
+        MediaQuery.sizeOf(context).width >= readerAutoSpreadMinWidth,
+    };
   }
 
   void _persist() {
@@ -191,6 +229,21 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
     unawaited(_controller.goToPage(pageNumber: target));
   }
 
+  /// Moves one reading unit: a page in single-page mode, a spread in
+  /// two-page mode (page 1 is alone, then pages pair as 2-3, 4-5, ...).
+  void _turnPage(int direction) {
+    if (!_ready || _pageCount <= 0) return;
+    final page = _page;
+    if (!_doublePages) {
+      _goToPage(page + direction);
+      return;
+    }
+    final target = direction > 0
+        ? (page <= 1 ? 2 : (page.isEven ? page + 2 : page + 1))
+        : (page <= 3 ? 1 : (page.isEven ? page - 2 : page - 1));
+    _goToPage(target);
+  }
+
   Future<void> _showPageJumpDialog() async {
     if (!_ready || _pageCount <= 0 || !mounted) return;
     final controller = TextEditingController(text: '$_page');
@@ -255,14 +308,14 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
         key == LogicalKeyboardKey.arrowDown ||
         key == LogicalKeyboardKey.arrowRight ||
         (key == LogicalKeyboardKey.space && !shift)) {
-      _goToPage(_page + 1);
+      _turnPage(1);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.pageUp ||
         key == LogicalKeyboardKey.arrowUp ||
         key == LogicalKeyboardKey.arrowLeft ||
         (key == LogicalKeyboardKey.space && shift)) {
-      _goToPage(_page - 1);
+      _turnPage(-1);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.home) {
@@ -295,7 +348,9 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
       body: Focus(
         autofocus: true,
         onKeyEvent: _onKey,
-        child: Stack(
+        child: MouseRegion(
+          onHover: (event) => _showChrome(event.localPosition),
+          child: Stack(
           children: [
             Positioned.fill(
               child: PdfViewer.file(
@@ -305,13 +360,27 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
                 key: ValueKey(('pdf-viewer', widget.novel.id)),
                 params: PdfViewerParams(
                   backgroundColor: _background,
-                  layoutStrategy: const SequentialPagesLayout(
-                    // Fit the whole page instead of filling the width. This is
-                    // the smallest useful zoom stop ("一页完整显示").
-                    fitMode: PdfFitMode.fit,
-                    margin: 12,
-                    spacing: 12,
+                  pageDropShadow: BoxShadow(
+                    color: Colors.black.withValues(alpha: .14),
+                    blurRadius: 12,
+                    offset: const Offset(0, 3),
                   ),
+                  layoutStrategy: _doublePages
+                      ? const FacingPagesLayout(
+                          // Two pages side by side: page 1 alone as the cover,
+                          // then pairs 2-3, 4-5, ...
+                          fitMode: PdfFitMode.fit,
+                          margin: 12,
+                          coverPage: true,
+                          singlePagesFillAvailableWidth: true,
+                        )
+                      : const SequentialPagesLayout(
+                          // Fit the whole page instead of filling the width.
+                          // This is the smallest useful zoom stop ("一页完整显示").
+                          fitMode: PdfFitMode.fit,
+                          margin: 12,
+                          spacing: 12,
+                        ),
                   enableKeyboardNavigation: false,
                   onViewerReady: _onViewerReady,
                   onPageChanged: _onPageChanged,
@@ -322,13 +391,13 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
                     if (key == LogicalKeyboardKey.arrowRight ||
                         key == LogicalKeyboardKey.arrowDown ||
                         key == LogicalKeyboardKey.pageDown) {
-                      _goToPage(_page + 1);
+                      _turnPage(1);
                       return true;
                     }
                     if (key == LogicalKeyboardKey.arrowLeft ||
                         key == LogicalKeyboardKey.arrowUp ||
                         key == LogicalKeyboardKey.pageUp) {
-                      _goToPage(_page - 1);
+                      _turnPage(-1);
                       return true;
                     }
                     if (key == LogicalKeyboardKey.home) {
@@ -348,52 +417,41 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
             if (_ready && _pageCount > 0)
               Positioned(
                 right: 16,
-                // Sits above the bottom-right float controls (44px tall).
-                bottom: bottomInset + 16 + 44 + 10,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 5,
-                  ),
+                // Sits above the bottom-right float controls (38px + 12px gap).
+                bottom: bottomInset + 12 + 38 + 10,
+                child: IgnorePointer(
+                  ignoring: !_chromeVisible,
+                  child: AnimatedOpacity(
+                    opacity: _chromeVisible ? 1 : 0,
+                    duration: const Duration(milliseconds: 200),
+                    child: Container(
+                  width: 176,
+                  padding: const EdgeInsets.fromLTRB(8, 2, 8, 5),
                   decoration: BoxDecoration(
-                    // Light paper surface so the bar stays legible over the
-                    // dark reader background instead of a black-on-black pill.
-                    color: const Color(0xFFF4F0E8).withValues(alpha: .94),
-                    borderRadius: BorderRadius.circular(26),
+                    // Keep in sync with #reader-progress in reader.html so the
+                    // PDF and foliate readers share the same chrome.
+                    color: const Color(0xFFF4F0E8).withValues(alpha: .58),
+                    borderRadius: BorderRadius.circular(16),
                     border: Border.all(
-                      color: Colors.black.withValues(alpha: .08),
+                      color: Colors.black.withValues(alpha: .06),
                     ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: .28),
-                        blurRadius: 14,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
                   ),
-                  child: Row(
+                  child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      _OverlayButton(
-                        icon: CupertinoIcons.chevron_left,
-                        label: '上一页',
-                        light: true,
-                        padding: const EdgeInsets.all(8),
-                        onTap: _page > 1 ? () => _goToPage(_page - 1) : null,
-                      ),
                       SizedBox(
-                        width: 180,
+                        height: 32,
                         child: SliderTheme(
                           data: SliderThemeData(
                             activeTrackColor: const Color(0xFF2B2723),
                             inactiveTrackColor: Colors.black.withValues(
-                              alpha: .16,
+                              alpha: .14,
                             ),
                             thumbColor: const Color(0xFF2B2723),
                             overlayColor: Colors.black.withValues(alpha: .08),
-                            trackHeight: 3,
+                            trackHeight: 2.5,
                             thumbShape: const RoundSliderThumbShape(
-                              enabledThumbRadius: 6,
+                              enabledThumbRadius: 5.5,
                             ),
                           ),
                           child: Slider(
@@ -402,6 +460,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
                             max: _pageCount.toDouble(),
                             divisions: _pageCount > 1 ? _pageCount - 1 : null,
                             onChanged: (value) {
+                              _chromeTimer?.cancel();
                               final page = value.round();
                               _scrubbing = true;
                               if (page == _page) return;
@@ -418,55 +477,57 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
                               final page = value.round().clamp(1, _pageCount);
                               unawaited(_controller.goToPage(pageNumber: page));
                               _scheduleSave();
+                              _scheduleChromeHide();
                             },
                           ),
                         ),
                       ),
                       GestureDetector(
                         onTap: _showPageJumpDialog,
+                        behavior: HitTestBehavior.opaque,
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
                           child: Text(
-                            '$_page / $_pageCount',
-                            style: const TextStyle(
-                              color: Color(0xFF2B2723),
-                              fontSize: 13,
+                            '$_page / $_pageCount  ·  ${((_page - 1) / math.max(1, _pageCount - 1) * 100).round()}%',
+                            style: TextStyle(
+                              color: const Color(
+                                0xFF2B2723,
+                              ).withValues(alpha: .86),
+                              fontSize: 12,
                               fontWeight: FontWeight.w600,
-                              fontFeatures: [FontFeature.tabularFigures()],
+                              fontFeatures: const [FontFeature.tabularFigures()],
                             ),
                           ),
                         ),
                       ),
-                      _OverlayButton(
-                        icon: CupertinoIcons.chevron_right,
-                        label: '下一页',
-                        light: true,
-                        padding: const EdgeInsets.all(8),
-                        onTap: _page < _pageCount
-                            ? () => _goToPage(_page + 1)
-                            : null,
-                      ),
                     ],
+                  ),
+                ),
                   ),
                 ),
               ),
             ReaderFloatControls(
               fullscreen: _fullscreen,
               onBack: () => Navigator.maybePop(context),
+              visible: _chromeVisible,
               extra: [
                 _OverlayButton(
-                  icon: CupertinoIcons.minus,
+                  icon: Icons.remove,
                   label: '缩小',
                   onTap: _ready ? () => unawaited(_controller.zoomDown()) : null,
                 ),
                 _OverlayButton(
-                  icon: CupertinoIcons.plus,
+                  icon: Icons.add,
                   label: '放大',
                   onTap: _ready ? () => unawaited(_controller.zoomUp()) : null,
                 ),
               ],
             ),
           ],
+          ),
         ),
       ),
     );
@@ -478,39 +539,30 @@ class _OverlayButton extends StatelessWidget {
     required this.icon,
     required this.label,
     this.onTap,
-    this.padding = const EdgeInsets.all(9),
-    this.light = false,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback? onTap;
-  final EdgeInsets padding;
-
-  /// Dark glyph on a light surface, used by the paper-toned progress bar.
-  final bool light;
 
   @override
   Widget build(BuildContext context) {
     final enabled = onTap != null;
-    final foreground = light ? const Color(0xFF2B2723) : Colors.white;
     return Semantics(
       button: true,
       label: label,
       child: Material(
-        color: light
-            ? Colors.black.withValues(alpha: enabled ? .06 : 0)
-            : Colors.black.withValues(alpha: enabled ? .42 : .2),
+        color: Colors.black.withValues(alpha: enabled ? .42 : .2),
         shape: const CircleBorder(),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
           child: Padding(
-            padding: padding,
+            padding: const EdgeInsets.all(10),
             child: Icon(
               icon,
               size: 18,
-              color: foreground.withValues(alpha: enabled ? .94 : .32),
+              color: Colors.white.withValues(alpha: enabled ? .94 : .35),
             ),
           ),
         ),

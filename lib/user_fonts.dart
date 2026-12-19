@@ -114,6 +114,21 @@ class UserFontStore extends ChangeNotifier {
     _loaded = true;
   }
 
+  /// The on-disk font file backing [id], or null when the choice is a system
+  /// fallback or the face is not present. Used to serve custom fonts to the
+  /// WebView2 reader via `@font-face`.
+  Future<File?> fontFileFor(String id) async {
+    await load();
+    if (!available(id) || id == AppTypeface.system.name) return null;
+    final root = await _root();
+    final font = find(id);
+    final file = font == null
+        ? () => File('${root.path}/${downloadableFont(id)!.fileName}')
+        : () => _file(root, font);
+    final resolved = file();
+    return await resolved.exists() ? resolved : null;
+  }
+
   Future<void> ensureLoaded(String id) async {
     final font = find(id);
     if (!available(id) || id == AppTypeface.system.name) return;

@@ -21,17 +21,51 @@
   .zone { position: absolute; top: 0; bottom: 0; width: 18%; z-index: 4; }
   #zone-left { left: 0; cursor: w-resize; }
   #zone-right { right: 0; cursor: e-resize; }
-  #progress {
-    position: absolute; left: 14px; bottom: 12px; z-index: 6;
-    font: 12px/1 "Segoe UI", "Microsoft YaHei", sans-serif;
-    color: #8a8377; background: rgba(250, 248, 243, .82);
-    padding: 4px 9px; border-radius: 10px; pointer-events: none;
+  /* Shared reader chrome: mirrors the Flutter PDF reader exactly. */
+  #reader-progress {
+    position: absolute; right: 16px; bottom: 60px; z-index: 8;
+    width: 176px; box-sizing: border-box;
+    padding: 2px 8px 5px;
+    border-radius: 16px;
+    background: rgba(244, 240, 232, .58);
+    border: 1px solid rgba(0, 0, 0, .06);
+    display: flex; flex-direction: column; align-items: center;
+    transition: opacity .22s ease;
+  }
+  #progress-slider {
+    -webkit-appearance: none; appearance: none;
+    width: 100%; height: 32px; margin: 0; padding: 0;
+    background: transparent; cursor: pointer; outline: none;
+  }
+  #progress-slider::-webkit-slider-runnable-track {
+    height: 2.5px; border-radius: 2px;
+    background: linear-gradient(to right,
+      #2b2723 0 var(--fill, 0%),
+      rgba(0, 0, 0, .14) var(--fill, 0%) 100%);
+  }
+  #progress-slider::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 11px; height: 11px; margin-top: -4.25px;
+    border-radius: 50%; background: #2b2723;
+  }
+  #progress-label {
+    padding: 2px 6px; cursor: default;
+    color: rgba(43, 39, 35, .86);
+    font: 600 12px/1.2 "Segoe UI", "Microsoft YaHei", sans-serif;
+    font-variant-numeric: tabular-nums;
   }
   /* WebView2 is a native child window above Flutter, so the floating reader
      controls must live inside this page to stay visible and clickable. */
   #reader-controls {
     position: absolute; right: 16px; bottom: 12px; z-index: 8;
     display: flex; align-items: center; gap: 10px;
+    transition: opacity .22s ease;
+  }
+  /* The progress bar and buttons sit above the text. Fade them out while the
+     pointer is idle so a two-page spread is never covered while reading. */
+  body.chrome-idle #reader-progress,
+  body.chrome-idle #reader-controls {
+    opacity: 0; pointer-events: none;
   }
   #reader-controls button {
     width: 38px; height: 38px; padding: 0; margin: 0; border: none;
@@ -52,7 +86,10 @@
 <body>
 <div id="zone-left" class="zone"></div>
 <div id="zone-right" class="zone"></div>
-<div id="progress"></div>
+<div id="reader-progress">
+  <input id="progress-slider" type="range" min="0" max="1000" step="1" value="0" aria-label="阅读进度">
+  <div id="progress-label"></div>
+</div>
 <div id="reader-controls">
   <button id="btn-back" type="button" title="返回" aria-label="返回">
     <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
@@ -63,10 +100,14 @@
 </div>
 <div id="status">正在打开书籍…</div>
 <script type="module">
-import './foliate/view.js';
+import { makeBook } from './foliate/view.js';
 
+const AUTO_SPREAD_MIN_WIDTH = 960;
 const statusEl = document.getElementById('status');
-const progressEl = document.getElementById('progress');
+const progressLabelEl = document.getElementById('progress-label');
+const progressSlider = document.getElementById('progress-slider');
+let draggingProgress = false;
+let progressSpineLength = 0;
 
 let view = null;
 let revealed = false;
@@ -75,6 +116,19 @@ let lastWheelTurn = 0;
 let pendingWheel = 0;
 let totalSections = 0;
 
+const params = new URLSearchParams(location.search);
+const bookUrl = params.get('book');
+const parsedStart = parseInt(params.get('start') || '0', 10);
+const startIndex = isNaN(parsedStart) ? 0 : Math.max(0, parsedStart);
+const spreadMode = params.get('spread') || 'auto';
+const fontSizePx = Math.min(40, Math.max(10, parseFloat(params.get('fontSize') || '') || 19));
+const lineHeightValue = Math.min(2.4, Math.max(1.2, parseFloat(params.get('lineHeight') || '') || 1.72));
+const fontUrl = params.get('fontUrl') || '';
+if (!bookUrl) {
+  showError('缺少书籍文件');
+  throw new Error('missing book');
+}
+
 function post(payload) {
   try {
     if (window.chrome && window.chrome.webview) {
@@ -82,6 +136,88 @@ function post(payload) {
     }
   } catch (e) { /* host absent (plain browser preview) */ }
 }
+
+// Reader chrome (progress pill + float buttons) auto-hides after the pointer
+// rests, so it does not sit on top of two-page spreads.
+let chromeTimer = 0;
+function chromeHovered() {
+  if (draggingProgress) return true;
+  const progress = document.getElementById('reader-progress');
+  const controls = document.getElementById('reader-controls');
+  return Boolean(
+    (progress && progress.matches(':hover')) ||
+    (controls && controls.matches(':hover'))
+  );
+}
+function scheduleChromeHide() {
+  clearTimeout(chromeTimer);
+  chromeTimer = setTimeout(function () {
+    if (chromeHovered()) { scheduleChromeHide(); return; }
+    document.body.classList.add('chrome-idle');
+  }, 2200);
+}
+function showChrome() {
+  clearTimeout(chromeTimer);
+  document.body.classList.remove('chrome-idle');
+  scheduleChromeHide();
+}
+function trackPointer(event) {
+  if (!event) return;
+  showChrome();
+}
+window.addEventListener('mousemove', trackPointer, { passive: true });
+
+function wantsDoubleSpread(width) {
+  if (spreadMode === 'single') return false;
+  if (spreadMode === 'double') return true;
+  return width >= AUTO_SPREAD_MIN_WIDTH;
+}
+
+function buildReaderStyles() {
+  const rules = [];
+  if (fontUrl) {
+    rules.push("@font-face { font-family: 'DbookReaderFont'; src: url('" + fontUrl + "'); font-display: swap; }");
+  }
+  const family = fontUrl
+    ? "'DbookReaderFont', 'Microsoft YaHei', 'Segoe UI', sans-serif"
+    : "'Microsoft YaHei', 'Segoe UI', sans-serif";
+  rules.push('html { font-size: ' + fontSizePx + 'px !important; }');
+  rules.push(
+    'body { font-family: ' + family + ' !important; font-size: ' +
+    fontSizePx + 'px !important; line-height: ' + lineHeightValue + ' !important; }'
+  );
+  rules.push(
+    'p, li, blockquote { font-size: 1em !important; line-height: ' +
+    lineHeightValue + ' !important; }'
+  );
+  return rules.join('\n');
+}
+
+// Applies the single/two-column layout to the reflowable paginator. `max-inline-size`
+// caps the spread width; halving it for two columns keeps both pages side by side at any
+// window width while capping each column at 720px on very wide screens.
+let lastSpreadSignature = '';
+function applySpreadLayout(force) {
+  if (!view || !view.renderer || view.isFixedLayout) return;
+  const renderer = view.renderer;
+  if (renderer.localName !== 'foliate-paginator') return;
+  const width = window.innerWidth || 0;
+  const double = wantsDoubleSpread(width);
+  const columns = double ? 2 : 1;
+  const inline = double ? Math.min(720, Math.max(300, Math.floor(width / 2))) : 720;
+  const signature = columns + ':' + inline;
+  if (!force && signature === lastSpreadSignature) return;
+  lastSpreadSignature = signature;
+  renderer.setAttribute('max-column-count', String(columns));
+  renderer.setAttribute('max-inline-size', inline + 'px');
+  try { renderer.render(); } catch (e) {}
+}
+
+let resizeTimer = 0;
+window.addEventListener('resize', function () {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(function () { applySpreadLayout(false); }, 150);
+});
 
 function showError(message) {
   statusEl.style.display = 'flex';
@@ -131,15 +267,6 @@ window.addEventListener('unhandledrejection', function (event) {
     message: String((reason && (reason.stack || reason.message)) || reason)
   });
 });
-
-const params = new URLSearchParams(location.search);
-const bookUrl = params.get('book');
-const parsedStart = parseInt(params.get('start') || '0', 10);
-const startIndex = isNaN(parsedStart) ? 0 : Math.max(0, parsedStart);
-if (!bookUrl) {
-  showError('缺少书籍文件');
-  throw new Error('missing book');
-}
 
 function turn(direction) {
   if (!view || turning) return;
@@ -231,13 +358,18 @@ function onRelocate(detail) {
   var page = typeof loc.current === 'number' ? loc.current : null;
   var pageTotal = typeof loc.total === 'number' ? loc.total : null;
 
-  var label = '';
-  if (spineLength > 0) label = (index + 1) + ' / ' + spineLength;
-  if (page !== null && pageTotal !== null && pageTotal > 1) {
-    label += (label ? '  ·  ' : '') + page + ' / ' + pageTotal;
+  progressSpineLength = spineLength;
+  if (!draggingProgress) {
+    var label = '';
+    if (spineLength > 0) label = (index + 1) + ' / ' + spineLength;
+    if (fraction !== null) {
+      label += (label ? '  ·  ' : '') + Math.round(fraction * 100) + '%';
+    }
+    var frac = typeof fraction === 'number' ? Math.max(0, Math.min(1, fraction)) : 0;
+    progressSlider.value = String(Math.round(frac * 1000));
+    progressSlider.style.setProperty('--fill', (frac * 100) + '%');
+    progressLabelEl.textContent = label;
   }
-  if (fraction !== null) label += '  ·  ' + Math.round(fraction * 100) + '%';
-  progressEl.textContent = label;
 
   post({
     type: 'relocated',
@@ -248,6 +380,36 @@ function onRelocate(detail) {
     percentage: fraction
   });
 }
+
+function progressLabelFor(frac) {
+  var label = '';
+  if (progressSpineLength > 0) {
+    var section = Math.min(progressSpineLength, Math.floor(frac * progressSpineLength) + 1);
+    label = section + ' / ' + progressSpineLength;
+  }
+  return label + (label ? '  ·  ' : '') + Math.round(frac * 100) + '%';
+}
+
+progressSlider.addEventListener('input', function () {
+  draggingProgress = true;
+  showChrome();
+  var frac = Number(progressSlider.value) / 1000;
+  progressSlider.style.setProperty('--fill', (frac * 100) + '%');
+  progressLabelEl.textContent = progressLabelFor(frac);
+});
+progressSlider.addEventListener('change', function () {
+  draggingProgress = false;
+  var frac = Number(progressSlider.value) / 1000;
+  if (view) Promise.resolve(view.goToFraction(frac)).catch(function () {});
+  showChrome();
+});
+progressSlider.addEventListener('pointerdown', function (event) {
+  event.stopPropagation();
+  showChrome();
+});
+progressSlider.addEventListener('click', function (event) {
+  event.stopPropagation();
+});
 
 async function boot() {
   statusEl.textContent = '正在解析书籍…';
@@ -261,11 +423,21 @@ async function boot() {
       doc.addEventListener('keydown', handleKey);
       doc.addEventListener('click', function (ev) { handleClick(ev, e.detail.window || window); });
       doc.addEventListener('wheel', handleWheel, { passive: true });
+      doc.addEventListener('mousemove', trackPointer, { passive: true });
     }
   });
 
   statusEl.textContent = '正在排版…';
-  await view.open(bookUrl);
+  const book = await makeBook(bookUrl);
+  if (book && book.rendition) {
+    // Fixed-layout books (e.g. comics converted from MOBI/AZW3) follow the
+    // book's own spread flag; let the 单双页 setting drive it instead.
+    const double = wantsDoubleSpread(window.innerWidth || 0);
+    book.rendition = Object.assign({}, book.rendition, {
+      spread: double ? 'both' : 'none'
+    });
+  }
+  await view.open(book);
 
   totalSections = (view.book && view.book.sections) ? view.book.sections.length : 0;
 
@@ -280,10 +452,20 @@ async function boot() {
     author: author ? String(author) : ''
   });
 
+  // Typography and column count are applied before the first goTo so the
+  // opening page is already laid out with the user's reader settings.
+  if (view.renderer && typeof view.renderer.setStyles === 'function') {
+    try { view.renderer.setStyles(buildReaderStyles()); } catch (e) {}
+  }
+  applySpreadLayout(true);
+
   // foliate-js does not position the renderer inside open(); without an
   // explicit goTo the first page only appears after the first click.
   var target = Math.min(startIndex, Math.max(0, totalSections - 1));
   try { await view.goTo(target); } catch (e) { /* keep the renderer's own position */ }
+  if (view.renderer && typeof view.renderer.setStyles === 'function') {
+    try { view.renderer.setStyles(buildReaderStyles()); } catch (e) {}
+  }
 
   document.getElementById('zone-left').addEventListener('click', function () { turn(-1); });
   document.getElementById('zone-right').addEventListener('click', function () { turn(1); });
@@ -292,6 +474,7 @@ async function boot() {
   window.addEventListener('contextmenu', function (event) { event.preventDefault(); });
 
   reveal();
+  showChrome();
 }
 
 boot().catch(function (error) {

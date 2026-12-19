@@ -463,6 +463,10 @@ class LibraryState extends ChangeNotifier {
       maximumReaderFontSize,
     );
     _lineHeight = preference('readerLineHeight', 1.72, 1.3, 2.2);
+    _readerSpread = ReaderSpread.values.firstWhere(
+      (spread) => spread.name == _prefs.get('readerPageSpread'),
+      orElse: () => ReaderSpread.auto,
+    );
     _reduceMotion = _prefs.get('reduceMotion') == true;
     _haptics = HapticPreferences.fromRecords({
       HapticPreferences.preferenceKey: _prefs.get(
@@ -785,6 +789,7 @@ class LibraryState extends ChangeNotifier {
   ThemeMode _theme = ThemeMode.system;
   double _fontSize = 19;
   double _lineHeight = 1.72;
+  ReaderSpread _readerSpread = ReaderSpread.auto;
   bool _reduceMotion = false;
   HapticPreferences _haptics = const HapticPreferences();
   AppTypeface _appTypeface = AppTypeface.system;
@@ -1009,6 +1014,7 @@ class LibraryState extends ChangeNotifier {
   ThemeMode get theme => _theme;
   double get fontSize => _fontSize;
   double get lineHeight => _lineHeight;
+  ReaderSpread get readerSpread => _readerSpread;
   int get debugMetadataEncodeCount => _metadataEncodes;
   bool get reduceMotion => _reduceMotion;
   HapticPreferences get haptics => _haptics;
@@ -3206,6 +3212,19 @@ class LibraryState extends ChangeNotifier {
     }
   }
 
+  Future<void> setReaderSpread(ReaderSpread value) async {
+    if (_restoreBarrier case final barrier?) {
+      return barrier.future.then((_) => setReaderSpread(value));
+    }
+    if (_readerSpread == value) return;
+    _readerSpread = value;
+    if (!_disposed) {
+      _readerSettings.notifyListeners();
+      _settings.notifyListeners();
+    }
+    await writeLibraryPreference(_prefs, 'readerPageSpread', value.name);
+  }
+
   /// Persist before notifying so failed writes never change the active pulses.
   Future<void> setHaptics(HapticPreferences value) async {
     if (_restoreBarrier case final barrier?) {
@@ -3321,6 +3340,7 @@ class LibraryState extends ChangeNotifier {
     'readerFontSize': _fontSize,
     'appLanguage': language.name,
     'readerLineHeight': _lineHeight,
+    'readerPageSpread': _readerSpread.name,
     'reduceMotion': _reduceMotion,
     ..._haptics.toRecords(),
     'appTypeface': _appTypeface.name,
@@ -3734,6 +3754,12 @@ class LibraryState extends ChangeNotifier {
           }
           if (records['readerLineHeight'] case final num value) {
             _lineHeight = value.toDouble();
+          }
+          if (records['readerPageSpread'] case final String value) {
+            _readerSpread = ReaderSpread.values.firstWhere(
+              (spread) => spread.name == value,
+              orElse: () => ReaderSpread.auto,
+            );
           }
           if (records['glassBlur'] case final num value) {
             _glassBlur = value.toDouble();

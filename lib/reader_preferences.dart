@@ -27,6 +27,20 @@ enum ReaderMode {
   bool get paginated => this != scroll;
 }
 
+enum ReaderSpread {
+  auto('自动（宽屏双页）'),
+  single('单页'),
+  double('双页');
+
+  const ReaderSpread(this.label);
+  final String label;
+}
+
+/// Logical window width at or above which [ReaderSpread.auto] switches to a
+/// two-page spread. Keep in sync with `AUTO_SPREAD_MIN_WIDTH` in
+/// `assets/epub_reader/reader.html`.
+const readerAutoSpreadMinWidth = 960.0;
+
 enum ReaderVerticalLatinOrientation {
   rotated('随文旋转'),
   upright('逐字直立');

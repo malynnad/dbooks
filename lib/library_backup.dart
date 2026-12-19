@@ -34,6 +34,7 @@ final backupPreferenceKeys = <String>{
   'appLanguage',
   'readerFontSize',
   'readerLineHeight',
+  'readerPageSpread',
   'reduceMotion',
   HapticPreferences.preferenceKey,
   'glassBlur',
@@ -293,6 +294,9 @@ Map<String, Object> _validateRecords(Map<String, dynamic> input) {
           maximumReaderFontSize,
         ),
         'readerLineHeight' => _number(value, 1.3, 2.2),
+        'readerPageSpread' => ReaderSpread.values.any(
+          (spread) => spread.name == value,
+        ),
         'readerPreferences' => _validReaderPreferences(value),
         'glassBlur' => _number(value, 0, 24),
         'glassOpacity' => _number(value, 0, 1),

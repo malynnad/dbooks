@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -60,39 +59,51 @@ class ReaderFloatControls extends StatelessWidget {
     required this.fullscreen,
     required this.onBack,
     this.extra = const [],
+    this.visible = true,
   });
 
   final ReaderFullscreen fullscreen;
   final VoidCallback onBack;
   final List<Widget> extra;
 
+  /// Fades the cluster out while the reader chrome is idle so it never covers
+  /// the page content.
+  final bool visible;
+
   @override
   Widget build(BuildContext context) {
-    final bottom = MediaQuery.paddingOf(context).bottom + 16;
+    final bottom = MediaQuery.paddingOf(context).bottom + 12;
     return Positioned(
       right: 16,
       bottom: bottom,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final action in extra) ...[
-            action,
-            const SizedBox(width: 10),
-          ],
-          _FloatButton(
-            icon: CupertinoIcons.chevron_back,
-            label: '返回',
-            onTap: onBack,
+      child: IgnorePointer(
+        ignoring: !visible,
+        child: AnimatedOpacity(
+          opacity: visible ? 1 : 0,
+          duration: const Duration(milliseconds: 200),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final action in extra) ...[
+                action,
+                const SizedBox(width: 10),
+              ],
+              _FloatButton(
+                icon: Icons.chevron_left,
+                label: '返回',
+                onTap: onBack,
+              ),
+              const SizedBox(width: 10),
+              _FloatButton(
+                icon: fullscreen.enabled
+                    ? Icons.fullscreen_exit
+                    : Icons.fullscreen,
+                label: fullscreen.enabled ? '退出全屏' : '全屏阅读',
+                onTap: () => unawaited(fullscreen.toggle()),
+              ),
+            ],
           ),
-          const SizedBox(width: 10),
-          _FloatButton(
-            icon: fullscreen.enabled
-                ? CupertinoIcons.arrow_down_right_arrow_up_left
-                : CupertinoIcons.arrow_up_left_arrow_down_right,
-            label: fullscreen.enabled ? '退出全屏' : '全屏阅读',
-            onTap: () => unawaited(fullscreen.toggle()),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -120,8 +131,9 @@ class _FloatButton extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
+          hoverColor: Colors.white.withValues(alpha: .08),
           child: Padding(
-            padding: const EdgeInsets.all(9),
+            padding: const EdgeInsets.all(10),
             child: Icon(icon, size: 18, color: Colors.white.withValues(alpha: .94)),
           ),
         ),
