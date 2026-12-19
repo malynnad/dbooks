@@ -34,18 +34,19 @@ class MyPage extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: EdgeInsets.fromLTRB(
-            24,
-            MediaQuery.paddingOf(context).top + 12,
-            24,
-            4,
+        if (showHeader)
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              24,
+              MediaQuery.paddingOf(context).top + 12,
+              24,
+              4,
+            ),
+            child: const Align(
+              alignment: Alignment.centerLeft,
+              child: ArchiveMasthead(title: '我的', code: 'COLLECTION / REGION'),
+            ),
           ),
-          child: const Align(
-            alignment: Alignment.centerLeft,
-            child: ArchiveMasthead(title: '我的', code: 'COLLECTION / REGION'),
-          ),
-        ),
         Expanded(
           child: Align(
             alignment: Alignment.topCenter,

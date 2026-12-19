@@ -912,10 +912,6 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                         reduced: _reduced,
                       ),
                     ),
-                    if (widget.showChrome) ...[
-                      const SizedBox(height: 4),
-                      ArchiveCode(ArchiveDesign.fileCode(book.id)),
-                    ],
                   ],
                 ),
               ),

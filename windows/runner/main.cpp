@@ -18,6 +18,12 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   flutter::DartProject project(L"data");
+  // Use the Skia renderer on Windows. Impeller's D3D backend renders the
+  // glass / backdrop-blur surfaces used by the home page in several seconds on
+  // the first frames (measured ~4 s per frame for BackdropFilter), which made
+  // startup feel frozen after the window appeared. Skia draws the same glass
+  // effects in tens of milliseconds.
+  project.set_impeller_switch(flutter::ImpellerSwitch::Disabled);
 
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
@@ -27,7 +33,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1000, 760);
-  if (!window.Create(L"wenku8_flutter", origin, size)) {
+  if (!window.Create(L"dbooks", origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

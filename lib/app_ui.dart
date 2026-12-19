@@ -1155,6 +1155,7 @@ class GlassPillButton extends StatelessWidget {
     this.iconSize = 18,
     this.fontSize = 14,
     this.compactMainPage = false,
+    this.fillWidth = false,
   });
   final IconData icon;
   final String label;
@@ -1162,6 +1163,10 @@ class GlassPillButton extends StatelessWidget {
   final bool loading;
   final double height, iconSize, fontSize;
   final bool compactMainPage;
+
+  /// Lets the pill stretch to its parent's width (used by inline detail
+  /// actions) instead of the fixed dock width.
+  final bool fillWidth;
 
   @override
   Widget build(BuildContext context) {
@@ -1186,7 +1191,7 @@ class GlassPillButton extends StatelessWidget {
           onTap: action,
           semanticLabel: label,
           child: SizedBox(
-            width: 196,
+            width: fillWidth ? double.infinity : 196,
             child: ConstrainedBox(
               constraints: BoxConstraints(
                 minHeight: compact ? geometry.hit : height,

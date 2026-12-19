@@ -11,7 +11,6 @@ import 'library_state.dart';
 import 'local_books.dart';
 import 'local_document_reference.dart';
 import 'local_import_batch.dart';
-import 'local_import_review.dart';
 import 'local_library_preferences.dart';
 import 'local_series_actions.dart';
 import 'local_scan_page.dart';
@@ -584,37 +583,19 @@ class LocalBookImporter extends ChangeNotifier {
         await onImported(completed);
         return;
       }
-      final groups = localImportGroups(books, completed.bookIds);
-      final attempted = completed.bookIds.length + completed.failures.length;
-      // A single book has nothing to merge. Only show the merge review page
-      // when the batch actually contains multiple files.
-      final needsReview =
-          attempted > 1 &&
-          (groups.isNotEmpty ||
-              completed.failures.isNotEmpty ||
-              completed.notices.isNotEmpty);
-      if (needsReview) {
-        await pushNovelPage<void>(
-          context,
-          LocalImportReview(books: books, library: library, report: completed),
-          reduceMotion: library.reduceMotion,
-        );
-      } else {
-        final failure = completed.failures.isEmpty
-            ? null
-            : completed.failures.first;
-        final notice = completed.notices.isEmpty
-            ? null
-            : completed.notices.first;
-        final message = failure != null
-            ? (completed.failures.length == 1
-                  ? '${failure.name}：${failure.message}'
-                  : completed.summary)
-            : notice != null
-            ? notice.message
-            : (fromScan ? scanResult!.summary : completed.summary);
-        showNovelFeedback(context, message);
-      }
+      // Batch imports are committed as-is: every imported file becomes its own
+      // shelf entry and the user merges same-series volumes later from the
+      // book's 整理 sheet. No extra review page interrupts the import.
+      final failure = completed.failures.isEmpty ? null : completed.failures.first;
+      final notice = completed.notices.isEmpty ? null : completed.notices.first;
+      final message = failure != null
+          ? (completed.failures.length == 1
+                ? '${failure.name}：${failure.message}'
+                : completed.summary)
+          : notice != null
+          ? notice.message
+          : (fromScan ? scanResult!.summary : completed.summary);
+      showNovelFeedback(context, message);
     } catch (failure) {
       error = cloudFailureMessage(failure);
       if (context.mounted && !_disposed) {

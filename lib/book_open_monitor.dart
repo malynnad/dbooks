@@ -11,7 +11,6 @@ import 'library_state.dart';
 import 'local_books.dart';
 import 'local_book_importer.dart';
 import 'local_import_batch.dart';
-import 'local_import_review.dart';
 
 /// Cold and warm system file opens use the same importer as the local library.
 /// The inbox is consumed after the first frame, not while routes are building.
@@ -245,14 +244,14 @@ class _BookOpenMonitorState extends State<BookOpenMonitor>
                   final book = widget.books.book(completed.bookIds.single);
                   if (book != null) await widget.onOpen(book);
                 } else {
-                  await pushNovelPage<void>(
+                  final failure = completed.failures.isEmpty
+                      ? null
+                      : completed.failures.first;
+                  showNovelFeedback(
                     context,
-                    LocalImportReview(
-                      books: widget.books,
-                      library: widget.library,
-                      report: completed,
-                    ),
-                    reduceMotion: widget.library.reduceMotion,
+                    failure != null
+                        ? '${failure.name}：${failure.message}'
+                        : completed.summary,
                   );
                 }
               },

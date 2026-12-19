@@ -35,7 +35,16 @@ class FlutterWindow : public Win32Window {
   // previously saved window style/rectangle.
   void SetFullscreen(bool enable);
 
+  // Hides the native caption/title bar while a reader is open, keeping the
+  // resizable frame. Restored when the reader closes.
+  void SetReaderChrome(bool hidden);
+
+  void DragWindow();
+  void ToggleMaximize();
+
   bool fullscreen_ = false;
+  bool reader_chrome_hidden_ = false;
+  LONG_PTR base_style_ = WS_OVERLAPPEDWINDOW;
   LONG_PTR saved_style_ = 0;
   RECT saved_rect_ = {};
 

@@ -16,6 +16,7 @@ import 'setting_menu.dart';
 import 'cover_images.dart';
 import 'font_settings_page.dart';
 import 'reader_display_page.dart';
+import 'reader_volumes.dart';
 import 'palette_settings_page.dart';
 import 'my_page.dart';
 import 'illustration_layout_page.dart';
@@ -48,6 +49,7 @@ import 'reading_activity.dart';
 import 'reading_moments.dart';
 import 'library_toolbar.dart';
 import 'library_workspace.dart';
+import 'window_chrome.dart';
 import 'library_reflow.dart';
 import 'library_search_repository.dart';
 import 'listening/controller.dart';
@@ -188,7 +190,6 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   final _localLibrary = LocalLibraryController();
   final _shelfLibrary = LocalLibraryController();
   List<Widget> _pageWidgets = const [];
-  List<WidgetBuilder> _headers = const [];
   int _tab = 0;
   double _tabDirection = 1;
   int? _outgoingTab;
@@ -288,18 +289,6 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
           );
     final shelfPage = buildLocal(LocalLibraryMode.shelf);
     final listPage = buildLocal(LocalLibraryMode.list);
-    _headers = [
-      (_) => const SizedBox.shrink(),
-      shelfPage?.buildHeader ??
-          (_) => const ArchiveMasthead(
-            title: '书架',
-            code: '02 / PERSONAL ARCHIVE',
-          ),
-      listPage?.buildHeader ??
-          (_) => const ArchiveMasthead(title: '本地', code: '03 / LOCAL ARCHIVE'),
-      settings.buildHeader,
-      preferences.buildHeader,
-    ];
     _pageWidgets =
         [
               const SizedBox.shrink(),
@@ -552,7 +541,10 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                   child: ArchiveMotionScope(
                     animation: animation,
                     enabled: active && !_reduceMotion,
-                    child: _pageWidgets[index],
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: _homeTopBarHeight),
+                      child: _pageWidgets[index],
+                    ),
                   ),
                 ),
               ),
@@ -643,9 +635,8 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                           ),
                         ),
                       ),
-                    // 页面各自渲染标题栏，只有发现页需要这条常驻毛玻璃头。
-                    // 搜索展开时任何 tab 都要把它请回来，否则没有输入框。
-                    if (_tab == 0 || _searchMounted)
+                    // dbooks 自绘顶栏：品牌与页签在左，页面操作和窗口按钮在右。
+                    // 搜索展开时临时换成搜索输入框与搜索范围切换。
                     Positioned(
                       key: const ValueKey('home-pinned-header'),
                       top: 0,
@@ -668,137 +659,10 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                                   ),
                                 ],
                               )
-                            : ArchiveMotionScope(
-                                animation: _pageTransition,
-                                enabled: !_reduceMotion,
-                                child: Row(
-                                  children: [
-                                    Expanded(child: _headers[_tab](context)),
-                                    if (ListeningScope.maybeOf(context)
-                                        case final listening?)
-                                      SelectedValueBuilder<
-                                        ListeningSnapshot,
-                                        Novel?
-                                      >(
-                                        listenable: listening.snapshot,
-                                        select: (session) => session.active
-                                            ? session.novel
-                                            : null,
-                                        builder: (context, novel, _) =>
-                                            novel == null
-                                            ? const SizedBox.shrink()
-                                            : Padding(
-                                                padding: const EdgeInsets.only(
-                                                  left: 4,
-                                                ),
-                                                child: GlassIconButton(
-                                                  key: const ValueKey(
-                                                    'home-listening-entry',
-                                                  ),
-                                                  icon:
-                                                      CupertinoIcons.headphones,
-                                                  label:
-                                                      '正在听书 · ${novel.title}',
-                                                  onPressed: () {
-                                                    // This button does not rebuild at clip boundaries;
-                                                    // opening the panel still uses the live cursor.
-                                                    final session = listening
-                                                        .snapshot
-                                                        .value;
-                                                    if (session.novel == null ||
-                                                        !session.active) {
-                                                      return;
-                                                    }
-                                                    showListeningPanel(
-                                                      context,
-                                                      controller: listening,
-                                                      novel: session.novel!,
-                                                      chapter: session.chapter,
-                                                      paragraph:
-                                                          session
-                                                              .current
-                                                              ?.paragraph ??
-                                                          0,
-                                                      reduceMotion: widget
-                                                          .state
-                                                          .reduceMotion,
-                                                      onOpenReader: (target) =>
-                                                          pushNovelPage<void>(
-                                                            context,
-                                                            ReaderPage(
-                                                              novel:
-                                                                  target.novel,
-                                                              state:
-                                                                  widget.state,
-                                                              repository: widget
-                                                                  .repository,
-                                                              initialChapter:
-                                                                  target
-                                                                      .position
-                                                                      .chapter,
-                                                              initialPosition:
-                                                                  target
-                                                                      .position,
-                                                            ),
-                                                            reduceMotion: widget
-                                                                .state
-                                                                .reduceMotion,
-                                                          ),
-                                                    );
-                                                  },
-                                                ),
-                                              ),
-                                      ),
-                                  ],
-                                ),
-                              ),
+                            : _homeTopBar(context),
                       ),
                     ),
                   ],
-                ),
-              ),
-              const Positioned(
-                bottom: 0,
-                left: 0,
-                right: 0,
-                child: DockUnderlay(),
-              ),
-              AnimatedBuilder(
-                animation: _searchExpansion,
-                child: Align(
-                  alignment: Alignment.bottomCenter,
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      22 + MediaQuery.paddingOf(context).left,
-                      0,
-                      22 + MediaQuery.paddingOf(context).right,
-                      DockLayout.bottomPaddingOf(context),
-                    ),
-                    child: LibraryReflowPart(
-                      child: GlassDock(
-                        key: const ValueKey('liquid-dock'),
-                        selectedIndex: _visibleTabs.indexOf(_tab),
-                        reduceMotion: widget.state.reduceMotion,
-                        onSelected: (slot) => _selectTab(_visibleTabs[slot]),
-                        onReselected: (slot) =>
-                            _scrollTabToTop(_visibleTabs[slot]),
-                        items: [
-                          for (final page in _visibleTabs)
-                            _dockItems[page - 1],
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                builder: (context, child) => IgnorePointer(
-                  ignoring: _searchMounted,
-                  child: ExcludeSemantics(
-                    excluding: _searchMounted,
-                    child: Opacity(
-                      opacity: 1 - _searchExpansion.value,
-                      child: child,
-                    ),
-                  ),
                 ),
               ),
             ],
@@ -807,6 +671,102 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
       ),
     ),
   );
+
+  Widget _homeTopBar(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final search = switch (_tab) {
+      1 => _shelfLibrary.search,
+      2 => _localLibrary.search,
+      _ => null,
+    };
+    final importBooks = switch (_tab) {
+      1 => _shelfLibrary.importBooks,
+      2 => _localLibrary.importBooks,
+      _ => null,
+    };
+    return SizedBox(
+      height: _homeTopBarHeight,
+      child: Row(
+        children: [
+          const SizedBox(width: 12),
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _selectTab(1),
+            onPanStart: (_) => unawaited(WindowChrome.drag()),
+            onDoubleTap: () => unawaited(WindowChrome.toggleMaximize()),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+              child: Text(
+                'dbooks',
+                style: TextStyle(
+                  color: colors.onSurface,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: .3,
+                  height: 1,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          for (final page in _visibleTabs)
+            if (page != 1)
+              _HomeTopTab(
+                label: _dockItems[page - 1].label,
+                active: _tab == page,
+                onTap: () {
+                  if (_tab == page) {
+                    _scrollTabToTop(page);
+                  } else {
+                    _selectTab(page);
+                  }
+                },
+              ),
+          Expanded(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanStart: (_) => unawaited(WindowChrome.drag()),
+              onDoubleTap: () => unawaited(WindowChrome.toggleMaximize()),
+              child: const SizedBox.expand(),
+            ),
+          ),
+          if (search != null)
+            GlassIconButton(
+              key: const ValueKey('topbar-search'),
+              icon: CupertinoIcons.search,
+              label: '搜索',
+              onPressed: search,
+            ),
+          if (importBooks != null)
+            GlassIconButton(
+              key: const ValueKey('topbar-import'),
+              icon: CupertinoIcons.arrow_down_doc,
+              label: '导入书籍',
+              onPressed: importBooks,
+            ),
+          const SizedBox(width: 8),
+          Container(
+            width: 1,
+            height: 18,
+            color: colors.outlineVariant.withValues(alpha: .45),
+          ),
+          const SizedBox(width: 2),
+          _WindowControlButton(
+            icon: CupertinoIcons.minus,
+            label: '最小化',
+            onTap: () => unawaited(WindowChrome.minimize()),
+          ),
+          _WindowControlButton(
+            icon: CupertinoIcons.xmark,
+            label: '关闭',
+            danger: true,
+            onTap: () => unawaited(WindowChrome.close()),
+          ),
+          const SizedBox(width: 4),
+        ],
+      ),
+    );
+  }
 
   Widget _expandedSearchHeader(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) => AnimatedBuilder(
@@ -972,6 +932,101 @@ class _HomeRouteBindingState extends State<_HomeRouteBinding> {
   @override
   Widget build(BuildContext context) =>
       RouteIdentity(route: _route, child: widget.child);
+}
+
+const double _homeTopBarHeight = 52;
+
+class _HomeTopTab extends StatelessWidget {
+  const _HomeTopTab({
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(8),
+          hoverColor: colors.onSurface.withValues(alpha: .05),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            decoration: BoxDecoration(
+              color: active
+                  ? colors.onSurface.withValues(alpha: .07)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                color: active ? colors.onSurface : colors.onSurfaceVariant,
+                fontSize: 13.5,
+                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                height: 1.2,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _WindowControlButton extends StatelessWidget {
+  const _WindowControlButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.danger = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool danger;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: label,
+      waitDuration: const Duration(milliseconds: 500),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(6),
+          hoverColor: danger
+              ? const Color(0xFFE5484D).withValues(alpha: .14)
+              : colors.onSurface.withValues(alpha: .07),
+          child: SizedBox(
+            width: 38,
+            height: 30,
+            child: Center(
+              child: Icon(
+                icon,
+                size: 15,
+                color: danger
+                    ? colors.onSurfaceVariant
+                    : colors.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class DiscoverPage extends StatelessWidget {
@@ -1541,6 +1596,201 @@ class FeedFooter extends StatelessWidget {
   );
 }
 
+/// Opens a local book straight in its native reader, resuming the saved
+/// position (PDF page, EPUB chapter + in-chapter fraction, or text anchor).
+Future<void> openLocalBookReader(
+  BuildContext context,
+  Novel novel,
+  LibraryState state,
+  NovelRepository repository,
+) async {
+  final local = repository is OfflineNovelRepository ? repository.local : null;
+  if (local == null) return;
+  // Close any open detail pane before the reader covers the workspace.
+  LibraryWorkspace.close(context);
+  final position = state.positionFor(novel.id);
+  final chapter = position?.chapter ?? 0;
+  // A merged series has no file of its own. Read every volume in series order
+  // with the native reader, keeping the series as the book that owns progress
+  // and bookmarks; the reader advances to the next volume at a volume's end.
+  final series = local.seriesFor(novel.id);
+  if (series != null && series.id == novel.id && series.volumes.isNotEmpty) {
+    final savedChapter = position == null
+        ? 0
+        : (state.chapterForPosition(novel, position) ?? 0);
+    final volumes = <ReaderVolume>[];
+    var offset = 0;
+    var allPdf = true;
+    var allEpub = true;
+    for (final entry in series.volumes) {
+      final count = local.book(entry.bookId)?.chapters.length ?? 0;
+      final pdf = local.pdfPath(entry.bookId);
+      final epub = local.nativeEpubPath(entry.bookId);
+      if (pdf != null && File(pdf).existsSync()) {
+        allEpub = false;
+        volumes.add(
+          ReaderVolume(
+            path: pdf,
+            title: entry.title,
+            chapterOffset: offset,
+            chapterCount: count,
+          ),
+        );
+      } else if (epub != null && File(epub).existsSync()) {
+        allPdf = false;
+        volumes.add(
+          ReaderVolume(
+            path: epub,
+            title: entry.title,
+            chapterOffset: offset,
+            chapterCount: count,
+          ),
+        );
+      } else {
+        allPdf = false;
+        allEpub = false;
+        break;
+      }
+      offset += count;
+    }
+    if (volumes.length == series.volumes.length && (allPdf || allEpub)) {
+      var index = 0;
+      var localChapter = 0;
+      for (var i = 0; i < volumes.length; i++) {
+        final volume = volumes[i];
+        final end = volume.chapterOffset + math.max(1, volume.chapterCount);
+        if (savedChapter >= volume.chapterOffset && savedChapter < end) {
+          index = i;
+          localChapter = savedChapter - volume.chapterOffset;
+          break;
+        }
+      }
+      final current = volumes[index];
+      if (allPdf) {
+        await pushNovelPage<void>(
+          context,
+          PdfReaderPage(
+            novel: novel,
+            state: state,
+            path: current.path,
+            volumes: volumes,
+            initialVolume: index,
+            chapterOffset: current.chapterOffset,
+          ),
+          reduceMotion: state.reduceMotion,
+          slot: ('pdf-reader', novel.id),
+        );
+      } else {
+        await pushNovelPage<void>(
+          context,
+          EpubReaderPage(
+            novel: novel,
+            state: state,
+            path: current.path,
+            volumes: volumes,
+            initialVolume: index,
+            initialChapter: localChapter,
+            chapterOffset: current.chapterOffset,
+            resumePosition: true,
+          ),
+          reduceMotion: state.reduceMotion,
+          slot: ('epub-reader', novel.id),
+        );
+      }
+      return;
+    }
+    // Mixed formats or legacy volumes: open the volume that owns the saved
+    // chapter when it has a native file; otherwise the legacy reader handles
+    // the combined chapter list below.
+    var volume = series.volumes.first;
+    var volumeOffset = 0;
+    var running = 0;
+    for (final entry in series.volumes) {
+      final count = local.book(entry.bookId)?.chapters.length ?? 0;
+      if (savedChapter >= running && savedChapter < running + count) {
+        volume = entry;
+        volumeOffset = running;
+        break;
+      }
+      running += count;
+    }
+    final volumeBook = local.book(volume.bookId);
+    final pdf = local.pdfPath(volume.bookId);
+    if (pdf != null && File(pdf).existsSync()) {
+      await pushNovelPage<void>(
+        context,
+        PdfReaderPage(
+          novel: novel,
+          state: state,
+          path: pdf,
+          chapterOffset: volumeOffset,
+        ),
+        reduceMotion: state.reduceMotion,
+        slot: ('pdf-reader', novel.id),
+      );
+      return;
+    }
+    final epub = local.nativeEpubPath(volume.bookId);
+    if (epub != null && File(epub).existsSync()) {
+      final count = volumeBook?.chapters.length ?? 1;
+      final start = count <= 0
+          ? 0
+          : (savedChapter - volumeOffset).clamp(0, count - 1);
+      await pushNovelPage<void>(
+        context,
+        EpubReaderPage(
+          novel: novel,
+          state: state,
+          path: epub,
+          initialChapter: start,
+          chapterOffset: volumeOffset,
+          resumePosition: true,
+        ),
+        reduceMotion: state.reduceMotion,
+        slot: ('epub-reader', novel.id),
+      );
+      return;
+    }
+  }
+  final pdf = local.pdfPath(novel.id);
+  if (pdf != null && File(pdf).existsSync()) {
+    await pushNovelPage<void>(
+      context,
+      PdfReaderPage(novel: novel, state: state, path: pdf),
+      reduceMotion: state.reduceMotion,
+      slot: ('pdf-reader', novel.id),
+    );
+    return;
+  }
+  final epub = local.nativeEpubPath(novel.id);
+  if (epub != null && File(epub).existsSync()) {
+    await pushNovelPage<void>(
+      context,
+      EpubReaderPage(
+        novel: novel,
+        state: state,
+        path: epub,
+        initialChapter: chapter,
+        resumePosition: true,
+      ),
+      reduceMotion: state.reduceMotion,
+      slot: ('epub-reader', novel.id),
+    );
+    return;
+  }
+  await pushNovelPage<void>(
+    context,
+    ReaderPage(
+      novel: novel,
+      state: state,
+      repository: repository,
+      initialChapter: chapter,
+      initialPosition: position,
+    ),
+    reduceMotion: state.reduceMotion,
+  );
+}
+
 void openDetail(
   BuildContext context,
   Novel novel,
@@ -1551,14 +1801,14 @@ void openDetail(
   bool forceDetails = false,
   ReadingEntry entry = ReadingEntry.discovery,
 }) {
-  // Native Windows readers (PDF and WebView2 EPUB/MOBI/TXT) always go through
-  // the detail page first, so the directory and metadata are available and the
-  // chosen directory row can be used as the reader's starting point.
+  // Local books skip the detail page entirely: clicking a shelf row resumes
+  // reading directly, and 配置书籍 lives in the row's 整理 sheet.
   final local = repository is OfflineNovelRepository ? repository.local : null;
-  final nativeLocal =
-      local != null &&
-      (local.isPdfBook(novel.id) || local.isNativeEpubBook(novel.id));
-  if (!nativeLocal && state.directReadingOn(entry) && !forceDetails) {
+  if (local != null && isLocalBook(novel.id)) {
+    unawaited(openLocalBookReader(context, novel, state, repository));
+    return;
+  }
+  if (state.directReadingOn(entry) && !forceDetails) {
     unawaited(
       pushNovelPage<void>(
         context,
@@ -1825,8 +2075,6 @@ class NovelRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                ArchiveCode(ArchiveDesign.fileCode(novel.id)),
-                const SizedBox(height: 4),
                 AppText(
                   novel.title,
                   maxLines: 2,
@@ -3029,18 +3277,19 @@ class SettingsPage extends StatelessWidget {
     builder: (context) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: EdgeInsets.fromLTRB(
-            24,
-            MediaQuery.paddingOf(context).top + 12,
-            24,
-            4,
+        if (showHeader)
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              24,
+              MediaQuery.paddingOf(context).top + 12,
+              24,
+              4,
+            ),
+            child: const Align(
+              alignment: Alignment.centerLeft,
+              child: ArchiveMasthead(title: '设置', code: 'COLLECTION / REGION'),
+            ),
           ),
-          child: const Align(
-            alignment: Alignment.centerLeft,
-            child: ArchiveMasthead(title: '设置', code: 'COLLECTION / REGION'),
-          ),
-        ),
         Expanded(
           child: ListView(
             key: const PageStorageKey('settings'),
@@ -4269,6 +4518,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
   void initState() {
     super.initState();
     state.readerSettingsChanges.addListener(_catalogueSettingsChanged);
+    HardwareKeyboard.instance.addHandler(_handleHardwareKey);
     _catalogueOrder.addStatusListener((status) {
       if (status == AnimationStatus.completed &&
           _directoryReflow.active &&
@@ -4446,6 +4696,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
     state.readerSettingsChanges.removeListener(_catalogueSettingsChanged);
     _routeAnimation?.removeStatusListener(_routeChanged);
     _intro.dispose();
@@ -4615,48 +4866,9 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                           ),
                         ),
                       SliverToBoxAdapter(
-                        child: SizedBox(
-                          height: _footerGeometry(context).extent + 20,
-                        ),
+                        child: SizedBox(height: safe.bottom + 28),
                       ),
                     ],
-                  ),
-                ),
-              ),
-              Positioned(
-                bottom: 0,
-                left: 0,
-                right: 0,
-                child: DockUnderlay(
-                  contentHeight: _footerGeometry(context).height,
-                ),
-              ),
-              Align(
-                alignment: Alignment.bottomCenter,
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    DockLayout.actionSideInset + safe.left,
-                    0,
-                    DockLayout.actionSideInset + safe.right,
-                    DockLayout.bottomPaddingOf(context, viewPadding: true),
-                  ),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(
-                      maxWidth: DockLayout.actionMaxWidth,
-                    ),
-                    child: RevealFromTop(
-                      key: const ValueKey('detail-footer-reveal'),
-                      animation: _intro,
-                      start: .52,
-                      child: ArchiveMotionScope(
-                        animation: _contentIntro,
-                        enabled: !_reduceMotion && loadError == null,
-                        child: AnimatedBuilder(
-                          animation: state,
-                          builder: (context, _) => _footerActions(context),
-                        ),
-                      ),
-                    ),
                   ),
                 ),
               ),
@@ -4833,7 +5045,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
               ),
             ],
             const SizedBox(height: 12),
-            ArchiveCode(ArchiveDesign.fileCode(novel.id), inverse: true),
+            _identityActions(context),
           ],
         ),
       ),
@@ -5105,81 +5317,87 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       ? '移出书架'
       : '加入书架';
 
-  ({bool stacked, double height, double extent}) _footerGeometry(
-    BuildContext context,
-  ) => glassActionDockGeometry(
-    context,
-    primary: _primaryLabel,
-    secondary: _secondaryLabel,
-  );
+  bool get _canRead =>
+      !isLoading && loadError == null && novel.chapters.isNotEmpty;
 
-  Widget _footerActions(BuildContext context) {
-    final action = isLoading
-        ? null
-        : loadError != null
-        ? onRetry
-        : novel.chapters.isEmpty
-        ? null
-        : () => _openReader(context, _resumeChapter ?? 0);
-    final theme = Theme.of(context);
-    final primary = _footerAction(
-      context,
-      key: const ValueKey('detail-read-button'),
-      icon: CupertinoIcons.play_fill,
-      label: _primaryLabel,
-      semanticLabel: _readLabel,
-      loading: isLoading,
-      onTap: action,
-    );
-    final secondary = _footerAction(
-      context,
-      key: ValueKey(
-        isLocalBook(novel.id) ? 'local-book-config' : 'detail-shelf-button',
-      ),
-      icon: isLocalBook(novel.id)
-          ? CupertinoIcons.gear_alt
-          : state.contains(novel.id)
-          ? CupertinoIcons.bookmark_fill
-          : CupertinoIcons.bookmark,
-      label: _secondaryLabel,
-      onTap: isLocalBook(novel.id)
-          ? repository is OfflineNovelRepository &&
-                    (repository as OfflineNovelRepository).local != null
-                ? _configureLocalBook
-                : null
-          : _shelfChanging
-          ? null
-          : _toggleShelf,
-    );
-    final geometry = _footerGeometry(context);
-    return Theme(
-      key: const ValueKey('detail-action-dock'),
-      data: theme,
-      child: ControlMaterialScope.chrome(
-        child: SizedBox(
-          height: geometry.height,
-          child: geometry.stacked
-              ? Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    primary,
-                    const SizedBox(height: DockLayout.actionGap),
-                    secondary,
-                  ],
-                )
-              : Row(
-                  children: [
-                    Expanded(flex: 5, child: secondary),
-                    const SizedBox(width: DockLayout.actionGap),
-                    Expanded(flex: 7, child: primary),
-                  ],
-                ),
-        ),
-      ),
+  void _openPrimary() {
+    if (!_canRead || _readerOpening) return;
+    unawaited(_openReader(context, _resumeChapter ?? 0, resume: true));
+  }
+
+  /// Hardware-level handler instead of a Focus node: Esc / Space / Enter keep
+  /// working no matter which child widget or route last held keyboard focus,
+  /// while still staying inert when a dialog or the reader is on top.
+  bool _handleHardwareKey(KeyEvent event) {
+    if (!mounted) return false;
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isCurrent) return false;
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) return false;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.escape) {
+      if (event is KeyDownEvent) {
+        if (!LibraryWorkspace.close(context)) Navigator.maybePop(context);
+      }
+      return true;
+    }
+    if (key == LogicalKeyboardKey.space ||
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter) {
+      if (!_canRead) return false;
+      if (event is KeyDownEvent) _openPrimary();
+      return true;
+    }
+    return false;
+  }
+
+  /// Primary/secondary actions live in the metadata column beside the cover,
+  /// directly under the book details instead of a bottom dock.
+  Widget _identityActions(BuildContext context) {
+    return AnimatedBuilder(
+      animation: state,
+      builder: (context, _) {
+        final primary = _detailAction(
+          context,
+          key: const ValueKey('detail-read-button'),
+          icon: CupertinoIcons.play_fill,
+          label: _primaryLabel,
+          semanticLabel: _readLabel,
+          loading: isLoading,
+          onTap: _openPrimary,
+        );
+        final secondary = _detailAction(
+          context,
+          key: ValueKey(
+            isLocalBook(novel.id) ? 'local-book-config' : 'detail-shelf-button',
+          ),
+          icon: isLocalBook(novel.id)
+              ? CupertinoIcons.gear_alt
+              : state.contains(novel.id)
+              ? CupertinoIcons.bookmark_fill
+              : CupertinoIcons.bookmark,
+          label: _secondaryLabel,
+          onTap: isLocalBook(novel.id)
+              ? repository is OfflineNovelRepository &&
+                        (repository as OfflineNovelRepository).local != null
+                    ? _configureLocalBook
+                    : null
+              : _shelfChanging
+              ? null
+              : _toggleShelf,
+        );
+        return Row(
+          key: const ValueKey('detail-action-row'),
+          children: [
+            Expanded(flex: 5, child: secondary),
+            const SizedBox(width: DockLayout.actionGap),
+            Expanded(flex: 7, child: primary),
+          ],
+        );
+      },
     );
   }
 
-  Widget _footerAction(
+  Widget _detailAction(
     BuildContext context, {
     required Key key,
     required IconData icon,
@@ -5200,9 +5418,10 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
         label: label,
         onPressed: onTap,
         loading: loading,
-        height: DockLayout.heightOf(context),
-        iconSize: DockLayout.iconSize,
-        fontSize: DockLayout.labelFontSize,
+        fillWidth: true,
+        height: 44,
+        iconSize: 17,
+        fontSize: 13,
       ),
     );
   }
@@ -5511,6 +5730,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
     BuildContext context,
     int chapter, {
     BookReadingTarget? target,
+    bool resume = false,
   }) async {
     if (target != null && widget.onReadTarget != null) {
       widget.onReadTarget!(target);
@@ -5550,6 +5770,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
             state: state,
             path: epub,
             initialChapter: chapter,
+            resumePosition: resume,
           ),
           reduceMotion: state.reduceMotion,
           slot: ('epub-reader', novel.id),

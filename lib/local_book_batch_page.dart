@@ -114,7 +114,7 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
         24,
         MediaQuery.paddingOf(context).top + FrostedHeader.toolbarHeight + 24,
         24,
-        MediaQuery.paddingOf(context).bottom + 120,
+        MediaQuery.paddingOf(context).bottom + 36,
       ),
       itemCount: _books.length,
       itemBuilder: (context, i) {
@@ -129,15 +129,6 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
             }),
             child: Row(
               children: [
-                AppControls.toggle(
-                  context,
-                  value: chosen,
-                  onChanged: (_) => setState(() {
-                    if (chosen) _selected.remove(book.id);
-                    else _selected.add(book.id);
-                  }),
-                ),
-                const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -152,6 +143,19 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
                           ),
                         ),
                     ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                // Desktop selection: a plain tap on the row or the check mark
+                // toggles the book, matching the other list pickers.
+                Semantics(
+                  label: chosen ? '取消选择 ${book.title}' : '选择 ${book.title}',
+                  button: true,
+                  child: ArchiveIcon(
+                    chosen
+                        ? CupertinoIcons.checkmark_circle_fill
+                        : CupertinoIcons.circle,
+                    size: 22,
                   ),
                 ),
               ],

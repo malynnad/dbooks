@@ -256,9 +256,7 @@ class _WenkuReviewsPageState extends State<WenkuReviewsPage> {
   @override
   Widget build(BuildContext context) => ArchiveFeaturePage(
     title: widget.thread?.title ?? '作品评论',
-    code: widget.thread == null
-        ? 'REVIEW / ${ArchiveDesign.fileCode(widget.novel.id)}'
-        : 'THREAD / ${widget.thread!.id}',
+    code: widget.thread == null ? 'REVIEW' : 'THREAD / ${widget.thread!.id}',
     actions: [
       GlassIconButton(
         icon: CupertinoIcons.refresh,

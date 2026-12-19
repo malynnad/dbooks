@@ -50,8 +50,9 @@ abstract final class DockLayout {
     return _ios ? math.max(12, safe) : safe + 12;
   }
 
-  /// Clearance leaves the last row above the dock while preserving Android.
+  /// Bottom clearance for scrolling content. The floating dock is gone, so
+  /// only a small breathing gap is kept above the window edge.
   static double scrollPaddingOf(BuildContext context) => _ios
-      ? bottomPaddingOf(context) + heightOf(context) + 20
-      : MediaQuery.paddingOf(context).bottom + 120;
+      ? bottomPaddingOf(context) + 20
+      : MediaQuery.paddingOf(context).bottom + 36;
 }

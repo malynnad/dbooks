@@ -9,6 +9,12 @@
 
 namespace {
 
+// Borderless resizable frame used while a reader is open: strip the caption
+// (and its border) from the normal overlapped style so the resize frame,
+// maximize and Aero snap keep working. WS_VISIBLE is always preserved so the
+// window never disappears when the style is swapped at runtime.
+constexpr LONG_PTR kCaptionBits = WS_CAPTION | WS_BORDER | WS_DLGFRAME;
+
 const flutter::EncodableValue* Lookup(const flutter::EncodableMap& map,
                                       const char* key) {
   const auto found = map.find(flutter::EncodableValue(std::string(key)));
@@ -53,6 +59,18 @@ FlutterWindow::~FlutterWindow() {}
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
     return false;
+  }
+
+  if (HWND hwnd = GetHandle()) {
+    base_style_ = ::GetWindowLongPtr(hwnd, GWL_STYLE);
+    // dbooks draws its own top bar (brand, tabs, window controls), so the
+    // native caption is stripped from launch and never restored.
+    base_style_ = (base_style_ & ~kCaptionBits) | WS_VISIBLE;
+    reader_chrome_hidden_ = true;
+    ::SetWindowLongPtr(hwnd, GWL_STYLE, base_style_);
+    ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                       SWP_FRAMECHANGED);
   }
 
   RECT frame = GetClientArea();
@@ -118,10 +136,39 @@ void FlutterWindow::HandleWebviewCall(
   const flutter::EncodableMap empty;
   const flutter::EncodableMap& args = arguments ? *arguments : empty;
   const std::string& method = call.method_name();
-  // Fullscreen controls the top-level window and works for every reader,
-  // including the native PDF view which has no WebView2 host.
+  // Fullscreen and reader chrome control the top-level window and work for
+  // every reader, including the native PDF view with no WebView2 content.
   if (method == "fullscreen") {
     SetFullscreen(BoolArg(args, "enable", true));
+    result->Success();
+    return;
+  }
+  if (method == "readerChrome") {
+    SetReaderChrome(BoolArg(args, "enable", true));
+    result->Success();
+    return;
+  }
+  if (method == "drag") {
+    DragWindow();
+    result->Success();
+    return;
+  }
+  if (method == "minimize") {
+    if (HWND hwnd = GetHandle(); hwnd && ::IsWindow(hwnd)) {
+      ::ShowWindow(hwnd, SW_MINIMIZE);
+    }
+    result->Success();
+    return;
+  }
+  if (method == "close") {
+    if (HWND hwnd = GetHandle(); hwnd && ::IsWindow(hwnd)) {
+      ::PostMessage(hwnd, WM_CLOSE, 0, 0);
+    }
+    result->Success();
+    return;
+  }
+  if (method == "toggleMaximize") {
+    ToggleMaximize();
     result->Success();
     return;
   }
@@ -152,14 +199,15 @@ void FlutterWindow::SetFullscreen(bool enable) {
   if (!hwnd || !::IsWindow(hwnd)) return;
   if (enable == fullscreen_) return;
   if (enable) {
-    saved_style_ = ::GetWindowLongPtr(hwnd, GWL_STYLE);
+    saved_style_ = base_style_;
     ::GetWindowRect(hwnd, &saved_rect_);
     // Remove caption and resizing chrome, then cover the whole monitor.
     ::SetWindowLongPtr(
         hwnd, GWL_STYLE,
-        saved_style_ &
-            ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX |
-              WS_SYSMENU));
+        (saved_style_ &
+         ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX |
+           WS_SYSMENU)) |
+            WS_VISIBLE);
     HMONITOR monitor = ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
     MONITORINFO info;
     info.cbSize = sizeof(info);
@@ -170,13 +218,35 @@ void FlutterWindow::SetFullscreen(bool enable) {
                      SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     }
   } else {
-    ::SetWindowLongPtr(hwnd, GWL_STYLE, saved_style_);
+    LONG_PTR style =
+        reader_chrome_hidden_ ? (saved_style_ & ~kCaptionBits) : saved_style_;
+    ::SetWindowLongPtr(hwnd, GWL_STYLE, style | WS_VISIBLE);
     const RECT& r = saved_rect_;
     ::SetWindowPos(hwnd, HWND_NOTOPMOST, r.left, r.top, r.right - r.left,
                    r.bottom - r.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
   }
   fullscreen_ = enable;
   ::InvalidateRect(hwnd, nullptr, TRUE);
+}
+
+void FlutterWindow::SetReaderChrome(bool hidden) {
+  // Kept for channel compatibility. The window is borderless from launch and
+  // the reader shares the same custom top bar chrome, so there is nothing to
+  // toggle when entering or leaving a reader.
+  (void)hidden;
+}
+
+void FlutterWindow::DragWindow() {
+  HWND hwnd = GetHandle();
+  if (!hwnd || !::IsWindow(hwnd)) return;
+  ::ReleaseCapture();
+  ::SendMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+}
+
+void FlutterWindow::ToggleMaximize() {
+  HWND hwnd = GetHandle();
+  if (!hwnd || !::IsWindow(hwnd)) return;
+  ::ShowWindow(hwnd, ::IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
 }
 
 LRESULT

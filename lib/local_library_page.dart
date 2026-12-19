@@ -27,6 +27,7 @@ import 'library_state.dart';
 import 'library_toolbar.dart';
 import 'library_reflow.dart';
 import 'local_books.dart';
+import 'local_book_editor.dart';
 import 'local_book_importer.dart';
 import 'local_library_preferences.dart';
 import 'local_platform.dart';
@@ -500,6 +501,19 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     }
   }
 
+  Future<void> _editBook(Novel book) async {
+    final result = await pushNovelPage<LocalBookEditResult>(
+      context,
+      LocalBookEditor(book: book, books: widget.books, library: widget.state),
+      reduceMotion: widget.state.reduceMotion,
+    );
+    if (!mounted || result == null) return;
+    _reload();
+    if (result == LocalBookEditResult.saved) {
+      showNovelFeedback(context, '已保存《${book.title}》的书籍信息');
+    }
+  }
+
   Future<void> _volumes(Novel book, {bool suggested = false}) async {
     final result = await pushNovelPage<LocalSeriesEditResult>(
       context,
@@ -591,6 +605,12 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
               const SizedBox(height: 20),
               Divider(height: 1, color: Theme.of(sheet).dividerColor),
               const SizedBox(height: 12),
+              action(
+                '_edit',
+                '配置书籍',
+                CupertinoIcons.gear_alt,
+              ),
+              const SizedBox(height: 8),
               Row(
                 children: [
                   Expanded(
@@ -623,7 +643,9 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
       },
     );
     if (!mounted || value == null) return;
-    if (value == '_series') {
+    if (value == '_edit') {
+      await _editBook(book);
+    } else if (value == '_series') {
       await _volumes(book);
     } else if (value == '_delete') {
       await _remove(book);
@@ -1307,11 +1329,10 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
         : _desktopFocus.clamp(0, books.length - 1);
     final colors = Theme.of(context).colorScheme;
     final topPadding = MediaQuery.paddingOf(context).top + 12;
-    final bottomReserve =
-        DockLayout.bottomPaddingOf(context) +
-        DockLayout.heightOf(context) +
-        8;
-    final header = Padding(
+    final bottomReserve = MediaQuery.paddingOf(context).bottom + 24;
+    final header = !widget.showHeader
+        ? const SizedBox.shrink()
+        : Padding(
       padding: EdgeInsets.fromLTRB(24, topPadding, 24, 0),
       child: Row(
         children: [
@@ -1504,39 +1525,40 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      24,
-                      MediaQuery.paddingOf(context).top + 12,
-                      24,
-                      4,
+                  if (widget.showHeader)
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        24,
+                        MediaQuery.paddingOf(context).top + 12,
+                        24,
+                        4,
+                      ),
+                      child: Row(
+                        children: [
+                          const Expanded(
+                            child: ArchiveMasthead(title: '本地', code: 'COLLECTION / REGION'),
+                          ),
+                          GlassIconButton(
+                            key: const ValueKey('local-import-book'),
+                            icon: CupertinoIcons.arrow_down_doc,
+                            label: '导入书籍',
+                            onPressed: _controller.importBooks,
+                          ),
+                          GlassIconButton(
+                            key: const ValueKey('local-batch-organize'),
+                            icon: CupertinoIcons.square_grid_2x2,
+                            label: '批量整理',
+                            onPressed: _controller.batchOrganize,
+                          ),
+                          GlassIconButton(
+                            key: const ValueKey('local-search'),
+                            icon: CupertinoIcons.search,
+                            label: '搜索本地书籍',
+                            onPressed: _controller.search,
+                          ),
+                        ],
+                      ),
                     ),
-                    child: Row(
-                      children: [
-                        const Expanded(
-                          child: ArchiveMasthead(title: '本地', code: 'COLLECTION / REGION'),
-                        ),
-                        GlassIconButton(
-                          key: const ValueKey('local-import-book'),
-                          icon: CupertinoIcons.arrow_down_doc,
-                          label: '导入书籍',
-                          onPressed: _controller.importBooks,
-                        ),
-                        GlassIconButton(
-                          key: const ValueKey('local-batch-organize'),
-                          icon: CupertinoIcons.square_grid_2x2,
-                          label: '批量整理',
-                          onPressed: _controller.batchOrganize,
-                        ),
-                        GlassIconButton(
-                          key: const ValueKey('local-search'),
-                          icon: CupertinoIcons.search,
-                          label: '搜索本地书籍',
-                          onPressed: _controller.search,
-                        ),
-                      ],
-                    ),
-                  ),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(24, 0, 24, 4),
                     child: _localToolbarPaint(

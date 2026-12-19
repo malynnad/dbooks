@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "org.mewx" "\0"
-            VALUE "FileDescription", "wenku8_flutter" "\0"
+            VALUE "FileDescription", "dbooks" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "wenku8_flutter" "\0"
+            VALUE "InternalName", "dbooks" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 org.mewx. All rights reserved." "\0"
-            VALUE "OriginalFilename", "wenku8_flutter.exe" "\0"
-            VALUE "ProductName", "wenku8_flutter" "\0"
+            VALUE "OriginalFilename", "dbooks.exe" "\0"
+            VALUE "ProductName", "dbooks" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

@@ -9,6 +9,10 @@ import 'package:flutter/services.dart';
 import 'catalog.dart';
 import 'library_state.dart';
 import 'reader_fullscreen.dart';
+import 'reader_preferences.dart';
+import 'reader_settings_popup.dart';
+import 'reader_volumes.dart';
+import 'window_chrome.dart';
 
 /// Native book reader for Windows (EPUB files, TXT packaged as EPUB, Kindle
 /// converted to EPUB).
@@ -23,15 +27,34 @@ class EpubReaderPage extends StatefulWidget {
     required this.novel,
     required this.state,
     required this.path,
+    this.volumes = const [],
+    this.initialVolume = 0,
     this.initialChapter = 0,
+    this.chapterOffset = 0,
+    this.resumePosition = false,
   });
 
   final Novel novel;
   final LibraryState state;
   final String path;
 
-  /// Zero-based spine index to display first (from the detail directory).
+  /// Every readable volume of a merged series in reading order. Empty for a
+  /// standalone book, which then behaves as a single volume at [path].
+  final List<ReaderVolume> volumes;
+
+  /// Index of the volume to display first inside [volumes].
+  final int initialVolume;
+
+  /// Zero-based spine index to display first inside the opening volume.
   final int initialChapter;
+
+  /// Index of this volume's first chapter inside the combined chapter list of
+  /// a merged series. Zero for standalone books.
+  final int chapterOffset;
+
+  /// Restores the saved in-chapter progress when opening from 继续阅读.
+  /// Jumping from the directory keeps [initialChapter]'s first page instead.
+  final bool resumePosition;
 
   @override
   State<EpubReaderPage> createState() => _EpubReaderPageState();
@@ -52,6 +75,7 @@ class _EpubReaderPageState extends State<EpubReaderPage>
   String _progressLabel = '';
   List<int>? _lastBounds;
   bool _opening = false;
+  bool _nativeHidden = false;
   bool _progressDirty = false;
   int _lastIndex = -1;
   int? _lastPage;
@@ -60,11 +84,26 @@ class _EpubReaderPageState extends State<EpubReaderPage>
   Animation<double>? _routeAnimation;
   final _fullscreen = ReaderFullscreen();
 
+  late final List<ReaderVolume> _volumes = widget.volumes.isNotEmpty
+      ? widget.volumes
+      : [
+          ReaderVolume(
+            path: widget.path,
+            title: widget.novel.title,
+            chapterOffset: widget.chapterOffset,
+            chapterCount: widget.novel.chapters.length,
+          ),
+        ];
+  late int _volumeIndex = widget.volumes.isEmpty
+      ? 0
+      : widget.initialVolume.clamp(0, _volumes.length - 1);
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _channel.setMethodCallHandler(_onNativeMessage);
+    unawaited(WindowChrome.setReaderMode(true));
     unawaited(widget.state.rememberNovel(widget.novel));
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _syncBounds();
@@ -91,7 +130,11 @@ class _EpubReaderPageState extends State<EpubReaderPage>
     _channel.setMethodCallHandler(null);
     _progressTimer?.cancel();
     _persistProgress();
-    unawaited(_fullscreen.restore());
+    unawaited(
+      _fullscreen.restore().whenComplete(
+        () => WindowChrome.setReaderMode(false),
+      ),
+    );
     unawaited(_hideNative());
     final server = _server;
     _server = null;
@@ -125,7 +168,11 @@ class _EpubReaderPageState extends State<EpubReaderPage>
     _progressDirty = false;
     final chapters = widget.novel.chapters;
     if (chapters.isEmpty || _lastIndex < 0) return;
-    final chapter = _lastIndex.clamp(0, chapters.length - 1);
+    final volume = _volumes[_volumeIndex];
+    final chapter = (volume.chapterOffset + _lastIndex).clamp(
+      0,
+      chapters.length - 1,
+    );
     final pct = _lastPct.clamp(0.0, 1.0);
     unawaited(
       widget.state.savePosition(
@@ -142,6 +189,7 @@ class _EpubReaderPageState extends State<EpubReaderPage>
   }
 
   Future<void> _hideNative() async {
+    _nativeHidden = true;
     try {
       await _channel.invokeMethod<void>('hide');
     } catch (_) {
@@ -173,28 +221,108 @@ class _EpubReaderPageState extends State<EpubReaderPage>
         fontFile = null;
       }
       if (mounted) _fontFile = fontFile;
-      final query = <String, String>{
-        'book': '/book.epub',
-        'start': '${widget.initialChapter}',
-        'spread': widget.state.readerSpread.name,
-        'fontSize': widget.state
-            .readerFontSizeFor(widget.novel.id)
-            .toStringAsFixed(1),
-        'lineHeight': widget.state
-            .readerLineHeightFor(widget.novel.id)
-            .toStringAsFixed(2),
-        if (fontFile != null)
-          'fontUrl': 'http://127.0.0.1:${server.port}/reader-font',
-      };
-      final url =
-          'http://127.0.0.1:${server.port}/reader.html?'
-          '${Uri(queryParameters: query).query}';
-      await _channel.invokeMethod<void>('navigate', {'url': url});
+      await _navigate(startIndex: widget.initialChapter);
     } catch (error) {
       if (mounted) {
         setState(() => _hostError = '无法打开阅读器：$error');
       }
     }
+  }
+
+  Future<void> _refreshFont() async {
+    try {
+      _fontFile = await widget.state.fonts.fontFileFor(
+        widget.state.readerFontIdFor(widget.novel.id),
+      );
+    } catch (_) {
+      // A broken custom font must never block opening the book.
+      _fontFile = null;
+    }
+  }
+
+  /// Loads reader.html with the current reader settings and the given spine
+  /// index inside the selected volume. Used for the initial open, switching
+  /// volumes, re-opening after the settings page and reloading fixed-layout
+  /// books after a spread change.
+  Future<void> _navigate({
+    required int startIndex,
+    double? fraction,
+    int? volume,
+  }) async {
+    final server = _server;
+    if (server == null || !mounted) return;
+    _nativeHidden = false;
+    final target = (volume ?? _volumeIndex).clamp(0, _volumes.length - 1);
+    if (target != _volumeIndex) {
+      _volumeIndex = target;
+      _lastIndex = -1;
+      _lastPage = null;
+      _lastPct = 0;
+    }
+    final volumeInfo = _volumes[_volumeIndex];
+    final fontFile = _fontFile;
+    var restore = fraction;
+    if (restore == null && widget.resumePosition) {
+      final saved = widget.state.positionFor(widget.novel.id);
+      if (saved != null &&
+          saved.chapter == volumeInfo.chapterOffset + startIndex) {
+        restore = saved.fraction;
+      }
+    }
+    final query = <String, String>{
+      'book': '/book/$_volumeIndex.epub',
+      'start': '$startIndex',
+      if (restore != null && restore > 0 && restore <= 1)
+        'fraction': restore.toStringAsFixed(6),
+      if (_volumes.length > 1) ...{
+        'volume': '$_volumeIndex',
+        'volumes': jsonEncode([for (final v in _volumes) v.title]),
+      },
+      'spread': widget.state.readerSpread.name,
+      'fontSize': widget.state
+          .readerFontSizeFor(widget.novel.id)
+          .toStringAsFixed(1),
+      'lineHeight': widget.state
+          .readerLineHeightFor(widget.novel.id)
+          .toStringAsFixed(2),
+      'fontLabel': widget.state.fontLabel(
+        widget.state.readerTypefaceFor(widget.novel.id),
+      ),
+      if (fontFile != null)
+        'fontUrl': 'http://127.0.0.1:${server.port}/reader-font',
+    };
+    final url =
+        'http://127.0.0.1:${server.port}/reader.html?'
+        '${Uri(queryParameters: query).query}';
+    await _channel.invokeMethod<void>('navigate', {'url': url});
+  }
+
+  /// Picks the reader typeface from a compact Flutter dialog. WebView2 is a
+  /// native child window above Flutter, so it is hidden while the dialog is
+  /// up; afterwards the page reloads with the new font at the same position.
+  Future<void> _pickFont() async {
+    if (!mounted) return;
+    await _hideNative();
+    if (!mounted) return;
+    final changed = await showReaderFontPopup(
+      context,
+      widget.state,
+      bookId: widget.novel.id,
+    );
+    if (!mounted) return;
+    if (!changed) {
+      _nativeHidden = false;
+      _syncBounds(force: true);
+      return;
+    }
+    await _refreshFont();
+    if (!mounted) return;
+    _nativeHidden = false;
+    _syncBounds(force: true);
+    await _navigate(
+      startIndex: _lastIndex >= 0 ? _lastIndex : widget.initialChapter,
+      fraction: _lastIndex >= 0 ? _lastPct : null,
+    );
   }
 
   /// foliate-js ES modules served by the loopback HTTP server. The paths are
@@ -264,8 +392,17 @@ class _EpubReaderPageState extends State<EpubReaderPage>
         await response.close();
         return;
       }
-      if (path == '/book.epub') {
-        final file = File(widget.path);
+      if (path == '/book.epub' ||
+          (path.startsWith('/book/') && path.endsWith('.epub'))) {
+        final index = path == '/book.epub'
+            ? 0
+            : int.tryParse(path.substring(6, path.length - 5)) ?? -1;
+        if (index < 0 || index >= _volumes.length) {
+          response.statusCode = HttpStatus.notFound;
+          await response.close();
+          return;
+        }
+        final file = File(_volumes[index].path);
         final length = await file.length();
         final range = _parseRange(request.headers.value('range'), length);
         final start = range?.$1 ?? 0;
@@ -348,6 +485,47 @@ class _EpubReaderPageState extends State<EpubReaderPage>
       final enable = data['enable'] == true;
       unawaited(_fullscreen.set(enable));
       unawaited(_syncBoundsSoon());
+    } else if (type == 'pick-font' || type == 'open-settings') {
+      unawaited(_pickFont());
+    } else if (type == 'drag') {
+      unawaited(WindowChrome.drag());
+    } else if (type == 'maximize') {
+      unawaited(WindowChrome.toggleMaximize());
+    } else if (type == 'reload') {
+      final index = data['index'];
+      final fraction = data['fraction'];
+      final volume = data['volume'];
+      final nextVolume = volume is int
+          ? volume.clamp(0, _volumes.length - 1)
+          : _volumeIndex;
+      final switching = nextVolume != _volumeIndex;
+      final start = index is int && index >= 0
+          ? index
+          : switching
+          ? 0
+          : (_lastIndex >= 0 ? _lastIndex : widget.initialChapter);
+      unawaited(
+        _navigate(
+          startIndex: start,
+          fraction: fraction is num ? fraction.toDouble() : null,
+          volume: nextVolume,
+        ),
+      );
+    } else if (type == 'setting') {
+      final key = data['key'];
+      final value = data['value'];
+      if (key == 'fontSize' && value is num) {
+        unawaited(widget.state.setFontSize(value.toDouble()));
+      } else if (key == 'lineHeight' && value is num) {
+        unawaited(widget.state.setLineHeight(value.toDouble()));
+      } else if (key == 'spread' && value is String) {
+        for (final spread in ReaderSpread.values) {
+          if (spread.name == value) {
+            unawaited(widget.state.setReaderSpread(spread));
+            break;
+          }
+        }
+      }
     } else if (type == 'exit') {
       if (mounted) Navigator.maybePop(context);
     } else if (type == 'host-error' || type == 'host-fatal') {
@@ -427,7 +605,7 @@ class _EpubReaderPageState extends State<EpubReaderPage>
         'y': bounds[1],
         'width': bounds[2],
         'height': bounds[3],
-        'visible': true,
+        'visible': !_nativeHidden,
       }).catchError((Object _) {}),
     );
   }
@@ -488,10 +666,6 @@ class _EpubReaderPageState extends State<EpubReaderPage>
                   );
                 },
               ),
-            ),
-            ReaderFloatControls(
-              fullscreen: _fullscreen,
-              onBack: () => Navigator.maybePop(context),
             ),
           ],
         ),

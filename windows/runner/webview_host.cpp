@@ -454,13 +454,17 @@ void WebviewHost::Navigate(const std::string& url) {
 }
 
 void WebviewHost::Hide() {
+  // Only hide the controller. The page must stay loaded: Flutter dialogs
+  // (font picker, settings) are shown on top while WebView2 is hidden and
+  // dismissed back to the same reading position.
   impl_->visible = false;
   impl_->SetKeepOnTopTimer(false);
   if (impl_->controller) {
     impl_->controller->put_IsVisible(FALSE);
   }
-  if (impl_->ready && impl_->webview) {
-    impl_->webview->Navigate(L"about:blank");
+  // Hand keyboard focus back to the Flutter view; otherwise the hidden
+  // WebView2 keeps it and Esc / Space / Enter stop reaching the shelf.
+  if (impl_->parent && ::IsWindow(impl_->parent)) {
+    ::SetFocus(impl_->parent);
   }
-  impl_->pending_url.clear();
 }
