@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'catalog.dart';
 import 'library_state.dart';
@@ -66,6 +67,8 @@ class _EpubReaderPageState extends State<EpubReaderPage>
   static const _background = Color(0xFF171717);
 
   static const _pageBackground = Color(0xFFFAF8F3);
+  static const _readerModeKey = 'dbook.epub_reader.mode';
+  static const _autoSpeedKey = 'dbook.epub_reader.auto_scroll_speed';
 
   final _regionKey = GlobalKey();
   HttpServer? _server;
@@ -80,6 +83,8 @@ class _EpubReaderPageState extends State<EpubReaderPage>
   int _lastIndex = -1;
   int? _lastPage;
   double _lastPct = 0;
+  String? _readerModePref;
+  double? _autoSpeedPref;
   Timer? _progressTimer;
   Animation<double>? _routeAnimation;
   final _fullscreen = ReaderFullscreen();
@@ -197,10 +202,44 @@ class _EpubReaderPageState extends State<EpubReaderPage>
     }
   }
 
+  /// Reader layout preference for EPUB: 'paged' or 'webtoon'. Empty means the
+  /// reader page auto-detects image-only comic books and defaults them to
+  /// webtoon while keeping text books paginated.
+  Future<void> _loadReaderMode() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final mode = prefs.getString(_readerModeKey);
+      if (mode == 'paged' || mode == 'webtoon') _readerModePref = mode;
+      final speed = prefs.getDouble(_autoSpeedKey);
+      if (speed != null && speed > 0) _autoSpeedPref = speed;
+    } catch (_) {
+      // A missing preference store falls back to auto detection.
+    }
+  }
+
+  Future<void> _saveReaderMode(String mode) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_readerModeKey, mode);
+    } catch (_) {
+      // Persisting the layout preference is best-effort.
+    }
+  }
+
+  Future<void> _saveAutoSpeed(double speed) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setDouble(_autoSpeedKey, speed);
+    } catch (_) {
+      // Persisting the auto-scroll speed is best-effort.
+    }
+  }
+
   Future<void> _open() async {
     if (_opening) return;
     _opening = true;
     try {
+      await _loadReaderMode();
       final assets = _assets ??= await _loadAssets();
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       _server = server;
@@ -279,6 +318,9 @@ class _EpubReaderPageState extends State<EpubReaderPage>
         'volumes': jsonEncode([for (final v in _volumes) v.title]),
       },
       'spread': widget.state.readerSpread.name,
+      'mode': _readerModePref ?? 'auto',
+      if (_autoSpeedPref != null)
+        'autoSpeed': _autoSpeedPref!.round().toString(),
       'fontSize': widget.state
           .readerFontSizeFor(widget.novel.id)
           .toStringAsFixed(1),
@@ -524,6 +566,18 @@ class _EpubReaderPageState extends State<EpubReaderPage>
             unawaited(widget.state.setReaderSpread(spread));
             break;
           }
+        }
+      } else if (key == 'mode' && value is String) {
+        final mode = value == 'webtoon' ? 'webtoon' : 'paged';
+        if (_readerModePref != mode) {
+          _readerModePref = mode;
+          unawaited(_saveReaderMode(mode));
+        }
+      } else if (key == 'autoScrollSpeed' && value is num) {
+        final speed = value.toDouble();
+        if (_autoSpeedPref != speed) {
+          _autoSpeedPref = speed;
+          unawaited(_saveAutoSpeed(speed));
         }
       }
     } else if (type == 'exit') {

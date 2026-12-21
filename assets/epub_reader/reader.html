@@ -173,11 +173,103 @@
     color: #8a8377;
     font: 12px "Segoe UI", "Microsoft YaHei", sans-serif;
   }
+  /* 条漫模式：章节内的图片无缝纵向拼接成一条长图，整列向下滚动。
+     章节（spine 项）之间自动衔接，阅读进度与翻页模式共用同一套定位。 */
+  #webtoon {
+    position: absolute; inset: 0; z-index: 3; display: none;
+    overflow-y: auto; overflow-x: hidden;
+    background: #e9e5de;
+    overscroll-behavior: contain;
+    overflow-anchor: none;
+  }
+  body.webtoon-mode #webtoon { display: block; }
+  body.webtoon-mode foliate-view { display: none; }
+  body.webtoon-mode .zone { display: none; }
+  body.webtoon-mode .fp-paged { display: none; }
+  /* 自动滚动只在条漫模式出现 */
+  .fp-row.fp-webtoon { display: none; }
+  body.webtoon-mode .fp-row.fp-webtoon { display: flex; }
+  #auto-pill {
+    position: absolute; right: 16px; bottom: 16px; z-index: 5;
+    display: none; align-items: center; gap: 7px;
+    padding: 8px 13px; border-radius: 999px;
+    border: 1px solid rgba(0, 0, 0, .08);
+    background: rgba(43, 39, 35, .8); color: #faf8f3;
+    font: 12px/1 "Microsoft YaHei", "Segoe UI", sans-serif;
+    cursor: pointer; box-shadow: 0 4px 14px rgba(0, 0, 0, .18);
+  }
+  #auto-pill:hover { background: rgba(43, 39, 35, .92); }
+  body.webtoon-mode.auto-scrolling #auto-pill { display: inline-flex; }
+  #auto-pill .ap-dot {
+    width: 7px; height: 7px; border-radius: 50%; background: #8fce9a;
+  }
+  /* 固定版式书籍的拼接结果不可靠，翻页时不给条漫入口（已处于条漫则可切回） */
+  body.fixed-layout:not(.webtoon-mode) #sp-mode-row { display: none; }
+  #wt-column {
+    position: relative;
+    width: 100%; max-width: 880px; min-height: 100%;
+    margin: 0 auto;
+    background: #faf8f3;
+    box-shadow: 0 0 22px rgba(0, 0, 0, .08);
+  }
+  .wt-chapter { position: relative; }
+  .wt-chapter-head {
+    display: flex; align-items: center; gap: 10px;
+    padding: 18px 16px 14px;
+    color: #9a9387;
+    font: 12px/1.3 "Microsoft YaHei", "Segoe UI", sans-serif;
+    letter-spacing: .02em;
+  }
+  .wt-chapter-head::before, .wt-chapter-head::after {
+    content: ''; flex: 1; height: 1px; background: rgba(0, 0, 0, .08);
+  }
+  .wt-body {
+    color: #2b2723;
+    font-family: var(--wt-font, "Microsoft YaHei", "Segoe UI", sans-serif);
+    font-size: var(--wt-size, 19px);
+    line-height: var(--wt-line, 1.72);
+    word-break: break-word;
+  }
+  .wt-body img {
+    display: block !important;
+    width: 100% !important; max-width: 100% !important;
+    height: auto !important;
+    margin: 0 !important; padding: 0 !important; border: 0 !important;
+    vertical-align: top;
+  }
+  .wt-body svg {
+    display: block !important; width: 100% !important; height: auto !important;
+    margin: 0 !important;
+  }
+  .wt-body section, .wt-body article, .wt-body figure,
+  .wt-body .page {
+    margin: 0 !important; padding: 0 !important;
+  }
+  .wt-body p { margin: .6em 1.2em !important; text-indent: 2em; }
+  .wt-body h1, .wt-body h2, .wt-body h3, .wt-body h4 {
+    margin: .9em 1.2em .5em !important;
+  }
+  .wt-body a { color: inherit; }
+  .wt-tail {
+    padding: 26px 16px 44px; text-align: center;
+    color: #8a8377;
+    font: 12.5px/1.7 "Microsoft YaHei", "Segoe UI", sans-serif;
+  }
+  .wt-tail button {
+    margin-top: 8px; padding: 7px 16px; border-radius: 9px;
+    border: 1px solid rgba(0, 0, 0, .12);
+    background: rgba(255, 255, 255, .7);
+    color: #3a3631; cursor: pointer;
+    font: 12.5px/1.4 "Microsoft YaHei", "Segoe UI", sans-serif;
+  }
+  .wt-tail button:hover { background: #fff; }
 </style>
 </head>
 <body>
 <div id="zone-left" class="zone"></div>
 <div id="zone-right" class="zone"></div>
+<div id="webtoon" aria-label="条漫阅读"><div id="wt-column"></div></div>
+<button id="auto-pill" type="button" title="点击暂停自动滚动"><span class="ap-dot"></span><span id="auto-pill-text">自动滚动中</span></button>
 <div id="reader-topbar">
   <button id="btn-back" class="tb-btn" type="button" title="返回" aria-label="返回">
     <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
@@ -201,12 +293,34 @@
 </div>
 <div id="settings-panel">
   <div class="sp-title">阅读设置</div>
-  <div class="fp-row">
+  <div class="fp-row" id="sp-mode-row">
+    <span class="fp-label">阅读模式</span>
+    <div class="fp-spread" id="sp-mode">
+      <button type="button" data-mode="paged">翻页</button>
+      <button type="button" data-mode="webtoon">条漫</button>
+    </div>
+  </div>
+  <div class="fp-row fp-paged">
     <span class="fp-label">单双页</span>
     <div class="fp-spread" id="sp-spread">
       <button type="button" data-spread="auto">自动</button>
       <button type="button" data-spread="single">单页</button>
       <button type="button" data-spread="double">双页</button>
+    </div>
+  </div>
+  <div class="fp-row fp-webtoon" id="sp-autoscroll-row">
+    <span class="fp-label">自动滚动</span>
+    <div class="fp-spread" id="sp-autoscroll">
+      <button type="button" data-auto="off">关</button>
+      <button type="button" data-auto="on">开</button>
+    </div>
+  </div>
+  <div class="fp-row fp-webtoon" id="sp-speed-row">
+    <span class="fp-label">滚动速度</span>
+    <div class="fp-stepper">
+      <button id="fp-speed-minus" class="fp-btn" type="button" aria-label="减慢滚动速度">−</button>
+      <span id="fp-speed-value" class="fp-value" title="像素 / 秒">60</span>
+      <button id="fp-speed-plus" class="fp-btn" type="button" aria-label="加快滚动速度">+</button>
     </div>
   </div>
   <div class="fp-row fp-typography">
@@ -237,6 +351,7 @@
 <div id="status">正在打开书籍…</div>
 <script type="module">
 import { makeBook } from './foliate/view.js';
+import { SectionProgress } from './foliate/progress.js';
 
 const AUTO_SPREAD_MIN_WIDTH = 960;
 const statusEl = document.getElementById('status');
@@ -247,6 +362,26 @@ const settingsPanelEl = document.getElementById('settings-panel');
 const tocPanelEl = document.getElementById('toc-panel');
 const tocListEl = document.getElementById('toc-list');
 const fontValueEl = document.getElementById('sp-font-value');
+const wtEl = document.getElementById('webtoon');
+const wtColumnEl = document.getElementById('wt-column');
+let tocItemByIndex = new Map();
+let wtProgress = null;
+const wtState = {
+  active: false,
+  ready: false,
+  chapters: new Map(), // section index -> { el }
+  currentIndex: -1,
+  localFraction: 0,
+  globalFraction: 0,
+  enteredAt: 0,
+  lastReportAt: 0,
+  reportTimer: 0,
+  generation: 0,
+  appending: false,
+  prepending: false,
+  appendFailed: false,
+  autoChain: 0,
+};
 let draggingProgress = false;
 let progressSpineLength = 0;
 
@@ -260,12 +395,32 @@ let currentIndex = 0;
 let currentFraction = null;
 let currentPage = null;
 let bookTitle = '';
+let webtoonMode = false;
 
 const params = new URLSearchParams(location.search);
 const bookUrl = params.get('book');
 const parsedStart = parseInt(params.get('start') || '0', 10);
 const startIndex = isNaN(parsedStart) ? 0 : Math.max(0, parsedStart);
 let spreadMode = params.get('spread') || 'auto';
+// 'paged' | 'webtoon' forces the EPUB layout; 'auto' (default) lets the
+// reader pick webtoon for image-only comic books and paged otherwise.
+const modeParam = String(params.get('mode') || 'auto').toLowerCase();
+const modeExplicit = modeParam === 'webtoon' || modeParam === 'paged';
+webtoonMode = modeParam === 'webtoon';
+// 条漫自动滚动：速度单位 px/s，可调范围 10–300，默认 60。
+const AUTO_SCROLL_MIN = 10;
+const AUTO_SCROLL_MAX = 300;
+const AUTO_SCROLL_STEP = 10;
+const AUTO_SCROLL_DEFAULT = 60;
+let autoScrollOn = false;
+let autoScrollRaf = 0;
+let autoScrollLastTs = 0;
+let autoScrollPos = 0;
+let autoScrollSpeed = (function () {
+  const v = parseFloat(params.get('autoSpeed') || '');
+  if (!isFinite(v) || v <= 0) return AUTO_SCROLL_DEFAULT;
+  return Math.max(AUTO_SCROLL_MIN, Math.min(AUTO_SCROLL_MAX, Math.round(v / AUTO_SCROLL_STEP) * AUTO_SCROLL_STEP));
+})();
 const parsedFraction = parseFloat(params.get('fraction') || '');
 const restoreFraction =
   isFinite(parsedFraction) && parsedFraction > 0 && parsedFraction <= 1
@@ -407,10 +562,19 @@ function applySpreadLayout(force) {
   const width = window.innerWidth || 0;
   const double = wantsDoubleSpread(width);
   const columns = double ? 2 : 1;
-  const inline = double ? Math.min(720, Math.max(300, Math.floor(width / 2))) : 720;
-  const signature = columns + ':' + inline;
+  // 纯图漫画书：分页器默认 48px 页边距会在外层和图片可用高度里各扣一次，
+  // 竖版页在宽窗口里只能用到约 74% 高度。漫画改为铺满窗口，接近固定版式漫画的显示。
+  const comic = document.body.classList.contains('comic-book');
+  const margin = comic ? '0px' : '48px';
+  const gap = comic ? '2%' : '7%';
+  const inline = comic
+    ? (double ? Math.max(240, Math.floor(width / 2)) : Math.max(320, width))
+    : (double ? Math.min(720, Math.max(300, Math.floor(width / 2))) : 720);
+  const signature = columns + ':' + inline + ':' + margin + ':' + gap;
   if (!force && signature === lastSpreadSignature) return;
   lastSpreadSignature = signature;
+  renderer.setAttribute('margin', margin);
+  renderer.setAttribute('gap', gap);
   renderer.setAttribute('max-column-count', String(columns));
   renderer.setAttribute('max-inline-size', inline + 'px');
   try { renderer.render(); } catch (e) {}
@@ -422,10 +586,736 @@ window.addEventListener('resize', function () {
   resizeTimer = setTimeout(function () { applySpreadLayout(false); }, 150);
 });
 
+function applyWebtoonStyles() {
+  const family = fontUrl
+    ? "'DbookReaderFont', 'Microsoft YaHei', 'Segoe UI', sans-serif"
+    : "'Microsoft YaHei', 'Segoe UI', sans-serif";
+  wtEl.style.setProperty('--wt-font', family);
+  wtEl.style.setProperty('--wt-size', fontSizePx + 'px');
+  wtEl.style.setProperty('--wt-line', String(lineHeightValue));
+  let face = document.getElementById('wt-font-face');
+  if (fontUrl) {
+    if (!face) {
+      face = document.createElement('style');
+      face.id = 'wt-font-face';
+      document.head.appendChild(face);
+    }
+    face.textContent = "@font-face { font-family: 'DbookReaderFont'; src: url('" +
+      fontUrl + "'); font-display: swap; }";
+  } else if (face) {
+    face.remove();
+  }
+}
+
 function applyReaderStyles() {
+  applyWebtoonStyles();
   if (!view || !view.renderer || typeof view.renderer.setStyles !== 'function') return;
   try { view.renderer.setStyles(buildReaderStyles()); } catch (e) {}
 }
+
+// ── 条漫模式：把每个 spine 章节的图片无缝纵向拼接，整列连续向下滚动 ──
+
+function ensureWebtoonProgress() {
+  if (!wtProgress && view && view.book && view.book.sections && totalSections > 0) {
+    try { wtProgress = new SectionProgress(view.book.sections, 1500, 1600); } catch (e) { wtProgress = null; }
+  }
+  return wtProgress;
+}
+
+function webtoonGlobalFraction(index, local) {
+  const p = ensureWebtoonProgress();
+  if (p) {
+    try {
+      const progress = p.getProgress(index, local);
+      if (progress && typeof progress.fraction === 'number' && isFinite(progress.fraction)) {
+        return Math.max(0, Math.min(1, progress.fraction));
+      }
+    } catch (e) {}
+  }
+  const n = Math.max(1, totalSections || 1);
+  return Math.max(0, Math.min(1, (index + local) / n));
+}
+
+function webtoonFractionToPosition(frac) {
+  const p = ensureWebtoonProgress();
+  if (p) {
+    try {
+      const pos = p.getSection(Math.max(0, Math.min(1, frac || 0)));
+      if (pos && typeof pos[0] === 'number') {
+        const n = Math.max(1, totalSections);
+        return {
+          index: Math.max(0, Math.min(n - 1, pos[0])),
+          local: Math.max(0, Math.min(1, pos[1] || 0)),
+        };
+      }
+    } catch (e) {}
+  }
+  const n = Math.max(1, totalSections || 1);
+  const scaled = Math.min(n - 0.0001, Math.max(0, Math.min(1, frac || 0)) * n);
+  const idx = Math.max(0, Math.floor(scaled));
+  return { index: idx, local: Math.max(0, Math.min(1, scaled - idx)) };
+}
+
+function webtoonNeighbor(index, dir) {
+  const sections = (view && view.book && view.book.sections) || [];
+  for (let i = index + dir; i >= 0 && i < sections.length; i += dir) {
+    if (sections[i] && sections[i].linear !== 'no') return i;
+  }
+  return -1;
+}
+
+function buildTocIndexMap() {
+  tocItemByIndex = new Map();
+  if (!view || !view.book || typeof view.book.resolveHref !== 'function') return;
+  for (const entry of tocEntries) {
+    try {
+      const r = view.book.resolveHref(entry.href);
+      if (r && typeof r.index === 'number' && r.index >= 0 &&
+          r.index < totalSections && !tocItemByIndex.has(r.index)) {
+        tocItemByIndex.set(r.index, entry);
+      }
+    } catch (e) {}
+  }
+}
+
+function tocItemForSection(index) {
+  return tocItemByIndex.get(index) || null;
+}
+
+function sectionDisplayTitle(index) {
+  const item = tocItemForSection(index);
+  return (item && item.label) || ('第 ' + (index + 1) + ' 章');
+}
+
+function unloadWebtoonSection(index) {
+  const sections = (view && view.book && view.book.sections) || [];
+  const section = sections[index];
+  if (section && typeof section.unload === 'function') {
+    try { section.unload(); } catch (e) {}
+  }
+}
+
+async function detectComicBook() {
+  if (!view || view.isFixedLayout) return false;
+  const sections = (view.book && view.book.sections) || [];
+  if (!sections.length) return false;
+  const picks = [];
+  const candidates = [0, Math.floor((sections.length - 1) / 2), sections.length - 1];
+  for (const i of candidates) {
+    if (i >= 0 && i < sections.length && !picks.includes(i)) picks.push(i);
+  }
+  let scanned = 0;
+  let comic = 0;
+  for (const i of picks) {
+    try {
+      const doc = await sections[i].createDocument();
+      const root = doc && doc.documentElement;
+      if (!root) continue;
+      const imgs = doc.getElementsByTagName('img').length +
+        doc.getElementsByTagName('image').length;
+      const text = (root.textContent || '').replace(/\s+/g, '').length;
+      if (imgs > 0 && text <= 300) comic++;
+      scanned++;
+    } catch (e) {}
+  }
+  return scanned > 0 && comic >= Math.ceil(scanned * 0.6);
+}
+
+function webtoonTailEl() {
+  let tail = document.getElementById('wt-tail');
+  if (!tail) {
+    tail = document.createElement('div');
+    tail.id = 'wt-tail';
+    tail.className = 'wt-tail';
+  }
+  return tail;
+}
+
+function renderWebtoonTail() {
+  if (!wtState.active) return;
+  const tail = webtoonTailEl();
+  if (tail.parentNode !== wtColumnEl) wtColumnEl.appendChild(tail);
+  tail.textContent = '';
+  if (!wtState.chapters.size) return;
+  const keys = Array.from(wtState.chapters.keys());
+  const last = Math.max.apply(null, keys);
+  if (wtState.appending) {
+    tail.textContent = '正在加载下一章…';
+    return;
+  }
+  const next = webtoonNeighbor(last, 1);
+  if (next >= 0) {
+    const label = document.createElement('div');
+    label.textContent = '下一章：' + sectionDisplayTitle(next);
+    tail.appendChild(label);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = wtState.appendFailed ? '加载失败，点击重试' : '继续加载下一章';
+    btn.addEventListener('click', function (event) {
+      event.stopPropagation();
+      void appendWebtoonNext(true);
+    });
+    tail.appendChild(btn);
+    return;
+  }
+  if (volumeCount > 1 && volumeIndex < volumeCount - 1) {
+    const label = volumeTitles[volumeIndex + 1] || ('第 ' + (volumeIndex + 2) + ' 卷');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = '下一卷：' + label;
+    btn.addEventListener('click', function (event) {
+      event.stopPropagation();
+      switchVolume(volumeIndex + 1, false);
+    });
+    tail.appendChild(btn);
+    return;
+  }
+  tail.textContent = '已到最后一章';
+}
+
+async function buildWebtoonChapter(index) {
+  const sections = (view && view.book && view.book.sections) || [];
+  const section = sections[index];
+  if (!section) return null;
+  let blobUrl = null;
+  try { blobUrl = await section.load(); } catch (e) { blobUrl = null; }
+  if (!blobUrl) return null;
+  let html = '';
+  try {
+    const res = await fetch(blobUrl);
+    html = await res.text();
+  } catch (e) {
+    unloadWebtoonSection(index);
+    return null;
+  }
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const el = document.createElement('div');
+  el.className = 'wt-chapter';
+  el.setAttribute('data-index', String(index));
+  const head = document.createElement('div');
+  head.className = 'wt-chapter-head';
+  const title = document.createElement('span');
+  title.textContent = sectionDisplayTitle(index);
+  head.appendChild(title);
+  el.appendChild(head);
+  const body = document.createElement('div');
+  body.className = 'wt-body';
+  const sourceBody = doc.body || doc.documentElement;
+  if (sourceBody) {
+    const nodes = Array.prototype.slice.call(sourceBody.childNodes);
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
+      if (node.nodeType === 1 &&
+          /^(SCRIPT|STYLE|LINK|META|BASE)$/.test(node.tagName)) continue;
+      body.appendChild(document.importNode(node, true));
+    }
+  }
+  const all = body.querySelectorAll('*');
+  for (let i = 0; i < all.length; i++) {
+    const attrs = all[i].attributes;
+    for (let j = attrs.length - 1; j >= 0; j--) {
+      const name = attrs[j].name;
+      if (/^on/i.test(name)) all[i].removeAttribute(name);
+    }
+  }
+  const imgs = body.querySelectorAll('img');
+  for (let i = 0; i < imgs.length; i++) {
+    const img = imgs[i];
+    img.removeAttribute('width');
+    img.removeAttribute('height');
+    img.decoding = 'async';
+    img.draggable = false;
+    if (!img.getAttribute('alt')) img.setAttribute('alt', '');
+  }
+  const links = body.querySelectorAll('a[href]');
+  for (let i = 0; i < links.length; i++) links[i].removeAttribute('href');
+  // 单图且没有目录标题的章节不显示章节分隔头，避免条漫被切断
+  if (imgs.length <= 1 && !tocItemForSection(index)) head.remove();
+  el.appendChild(body);
+  el._wtImages = imgs.length;
+  el._wtText = (body.textContent || '').replace(/\s+/g, '').length;
+  return el;
+}
+
+function scrollWebtoonToChapterLocal(el, local) {
+  const vh = wtEl.clientHeight || 0;
+  const maxTop = Math.max(0, wtEl.scrollHeight - vh);
+  const target = el.offsetTop +
+    Math.max(0, Math.min(1, local)) * el.offsetHeight - vh * 0.4;
+  wtEl.scrollTop = Math.max(0, Math.min(maxTop, target));
+}
+
+function waitWebtoonImages(el, timeoutMs) {
+  const imgs = el ? Array.prototype.slice.call(el.querySelectorAll('img')) : [];
+  const pending = imgs.filter(function (img) { return !img.complete; });
+  if (!pending.length) return Promise.resolve();
+  return new Promise(function (resolve) {
+    let left = pending.length;
+    let settled = false;
+    const finish = function () {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs || 2500);
+    const one = function () {
+      left--;
+      if (left <= 0) {
+        clearTimeout(timer);
+        finish();
+      }
+    };
+    pending.forEach(function (img) {
+      img.addEventListener('load', one, { once: true });
+      img.addEventListener('error', one, { once: true });
+    });
+  });
+}
+
+function clearWebtoonDom() {
+  wtState.generation++;
+  const indices = Array.from(wtState.chapters.keys());
+  wtState.chapters.clear();
+  wtColumnEl.textContent = '';
+  for (let i = 0; i < indices.length; i++) unloadWebtoonSection(indices[i]);
+  wtState.currentIndex = -1;
+  wtState.localFraction = 0;
+  wtState.ready = false;
+  wtState.appending = false;
+  wtState.prepending = false;
+  wtState.appendFailed = false;
+  wtState.autoChain = 0;
+  if (wtState.reportTimer) {
+    clearTimeout(wtState.reportTimer);
+    wtState.reportTimer = 0;
+  }
+}
+
+function trimWebtoonBelow(minIndex) {
+  const remove = [];
+  wtState.chapters.forEach(function (_, idx) {
+    if (idx < minIndex) remove.push(idx);
+  });
+  remove.sort(function (a, b) { return a - b; });
+  for (let i = 0; i < remove.length; i++) {
+    const idx = remove[i];
+    const ch = wtState.chapters.get(idx);
+    if (!ch) continue;
+    const el = ch.el;
+    const h = el.offsetHeight;
+    const above = (el.offsetTop + h) <= wtEl.scrollTop + 1;
+    if (!above) continue; // 只释放已经完全滚出视口上方的章节
+    const prevTop = wtEl.scrollTop;
+    el.remove();
+    wtState.chapters.delete(idx);
+    wtEl.scrollTop = Math.max(0, prevTop - h);
+    unloadWebtoonSection(idx);
+  }
+}
+
+function trimWebtoonAbove(maxIndex) {
+  const remove = [];
+  wtState.chapters.forEach(function (_, idx) {
+    if (idx > maxIndex) remove.push(idx);
+  });
+  remove.sort(function (a, b) { return b - a; });
+  for (let i = 0; i < remove.length; i++) {
+    const idx = remove[i];
+    const ch = wtState.chapters.get(idx);
+    if (!ch) continue;
+    const el = ch.el;
+    if (el.offsetTop < wtEl.scrollTop + wtEl.clientHeight) continue; // 只释放视口下方的章节
+    el.remove();
+    wtState.chapters.delete(idx);
+    unloadWebtoonSection(idx);
+  }
+}
+
+async function appendWebtoonNext(manual) {
+  if (wtState.appending || wtState.prepending || !wtState.active) return;
+  if (!manual && wtState.appendFailed) return;
+  if (!wtState.chapters.size) return;
+  const keys = Array.from(wtState.chapters.keys());
+  const last = Math.max.apply(null, keys);
+  const next = webtoonNeighbor(last, 1);
+  if (next < 0 || wtState.chapters.has(next)) {
+    renderWebtoonTail();
+    return;
+  }
+  wtState.appending = true;
+  renderWebtoonTail();
+  const gen = wtState.generation;
+  let el = null;
+  try { el = await buildWebtoonChapter(next); } catch (e) { el = null; }
+  wtState.appending = false;
+  if (wtState.generation !== gen || !wtState.active) {
+    if (el) unloadWebtoonSection(next);
+    return;
+  }
+  if (!el) {
+    wtState.appendFailed = true;
+    renderWebtoonTail();
+    return;
+  }
+  wtState.appendFailed = false;
+  wtState.autoChain++;
+  const tail = webtoonTailEl();
+  if (tail.parentNode !== wtColumnEl) wtColumnEl.appendChild(tail);
+  wtColumnEl.insertBefore(el, tail);
+  wtState.chapters.set(next, { el: el });
+  trimWebtoonBelow(last - 2);
+  renderWebtoonTail();
+}
+
+async function prependWebtoonPrev() {
+  if (wtState.prepending || wtState.appending || !wtState.active) return;
+  if (!wtState.chapters.size) return;
+  const keys = Array.from(wtState.chapters.keys());
+  const first = Math.min.apply(null, keys);
+  const prev = webtoonNeighbor(first, -1);
+  if (prev < 0 || wtState.chapters.has(prev)) return;
+  wtState.prepending = true;
+  const gen = wtState.generation;
+  let el = null;
+  try { el = await buildWebtoonChapter(prev); } catch (e) { el = null; }
+  if (el && wtState.generation === gen && wtState.active) {
+    // 等上一章图片拿到固有高度后再插入，插入后的高度差才能准确补偿滚动位置
+    try { await waitWebtoonImages(el, 2500); } catch (e) {}
+  }
+  wtState.prepending = false;
+  if (wtState.generation !== gen || !wtState.active) {
+    if (el) unloadWebtoonSection(prev);
+    return;
+  }
+  if (!el) return;
+  const beforeH = wtEl.scrollHeight;
+  const beforeTop = wtEl.scrollTop;
+  wtColumnEl.insertBefore(el, wtColumnEl.firstChild);
+  wtState.chapters.set(prev, { el: el });
+  const delta = wtEl.scrollHeight - beforeH;
+  if (delta > 0) wtEl.scrollTop = beforeTop + delta;
+  trimWebtoonAbove(first + 2);
+  renderWebtoonTail();
+  if (wtState.active) reportWebtoonPosition(false);
+}
+
+async function activateWebtoon(startIndex, startLocal) {
+  if (!view || !view.book) return false;
+  const sections = view.book.sections || [];
+  if (!sections.length) return false;
+  const index = Math.max(0, Math.min(sections.length - 1, startIndex | 0));
+  const local = Math.max(0, Math.min(1, typeof startLocal === 'number' && isFinite(startLocal) ? startLocal : 0));
+  ensureWebtoonProgress();
+  wtState.active = false;
+  clearWebtoonDom();
+  const gen = wtState.generation;
+  webtoonMode = true;
+  wtState.active = true;
+  wtState.enteredAt = Date.now();
+  wtState.lastReportAt = 0;
+  document.body.classList.add('webtoon-mode');
+  updateModePanel();
+  applyWebtoonStyles();
+  wtEl.scrollTop = 0;
+  let el = null;
+  try { el = await buildWebtoonChapter(index); } catch (e) { el = null; }
+  if (wtState.generation !== gen || !wtState.active) {
+    if (el) unloadWebtoonSection(index);
+    return false;
+  }
+  if (!el) {
+    showError('无法在条漫模式中加载此章节');
+    return false;
+  }
+  wtColumnEl.appendChild(el);
+  wtState.chapters.set(index, { el: el });
+  wtColumnEl.appendChild(webtoonTailEl());
+  renderWebtoonTail();
+  // 先等图片拿到固有高度，再定位与判断是否接近章尾，避免内容尚未撑开时误触发自动续章
+  try { await waitWebtoonImages(el, 3000); } catch (e) {}
+  if (wtState.generation !== gen || !wtState.active) return false;
+  wtState.ready = true;
+  scrollWebtoonToChapterLocal(el, local);
+  reportWebtoonPosition(true);
+  onWebtoonScroll();
+  return true;
+}
+
+function deactivateWebtoon() {
+  stopAutoScroll();
+  let frac = wtState.globalFraction;
+  if (!(typeof frac === 'number' && isFinite(frac))) {
+    frac = typeof currentFraction === 'number' && isFinite(currentFraction) ? currentFraction : 0;
+  }
+  wtState.active = false;
+  webtoonMode = false;
+  document.body.classList.remove('webtoon-mode');
+  clearWebtoonDom();
+  updateModePanel();
+  applySpreadLayout(true);
+  if (view && typeof view.goToFraction === 'function') {
+    Promise.resolve(view.goToFraction(Math.max(0, Math.min(1, frac)))).catch(function () {});
+  }
+}
+
+function webtoonScrollToIndex(index, local) {
+  if (!wtState.active) return;
+  const sections = (view && view.book && view.book.sections) || [];
+  if (!sections.length) return;
+  const idx = Math.max(0, Math.min(sections.length - 1, index | 0));
+  const loc = Math.max(0, Math.min(1, local || 0));
+  const existing = wtState.chapters.get(idx);
+  if (existing && existing.el && existing.el.isConnected &&
+      !wtState.appending && !wtState.prepending) {
+    scrollWebtoonToChapterLocal(existing.el, loc);
+    reportWebtoonPosition(true);
+    onWebtoonScroll();
+    return;
+  }
+  void activateWebtoon(idx, loc);
+}
+
+function setReaderMode(mode) {
+  const wantWebtoon = mode === 'webtoon';
+  if (wantWebtoon === webtoonMode) {
+    updateModePanel();
+    return;
+  }
+  post({ type: 'setting', key: 'mode', value: wantWebtoon ? 'webtoon' : 'paged' });
+  if (wantWebtoon) {
+    ensureWebtoonProgress();
+    let pos = { index: Math.max(0, currentIndex), local: 0 };
+    if (typeof currentFraction === 'number' && isFinite(currentFraction) && totalSections > 0) {
+      pos = webtoonFractionToPosition(currentFraction);
+    }
+    if (currentIndex >= 0 && Math.abs(pos.index - currentIndex) > 1) {
+      pos = { index: currentIndex, local: 0 };
+    }
+    void activateWebtoon(pos.index, pos.local);
+  } else {
+    deactivateWebtoon();
+  }
+  updateModePanel();
+}
+
+function reportWebtoonPosition(force) {
+  if (!wtState.active || !wtState.chapters.size) return;
+  const vh = wtEl.clientHeight || 0;
+  const anchor = wtEl.scrollTop + vh * 0.4;
+  const ordered = Array.from(wtState.chapters.entries())
+    .sort(function (a, b) { return a[0] - b[0]; });
+  let chosen = ordered[0];
+  for (let i = 0; i < ordered.length; i++) {
+    if (ordered[i][1].el.offsetTop <= anchor) chosen = ordered[i];
+    else break;
+  }
+  const index = chosen[0];
+  const el = chosen[1].el;
+  const h = Math.max(1, el.offsetHeight);
+  const local = Math.max(0, Math.min(1, (anchor - el.offsetTop) / h));
+  const global = webtoonGlobalFraction(index, local);
+  const changed = index !== wtState.currentIndex ||
+    Math.abs(global - wtState.globalFraction) > 0.0004;
+  wtState.currentIndex = index;
+  wtState.localFraction = local;
+  wtState.globalFraction = global;
+  if (!changed && !force) return;
+  onRelocate({
+    section: { current: index, total: totalSections || ordered.length },
+    fraction: global,
+    location: { current: null, total: null },
+    tocItem: tocItemForSection(index),
+  });
+}
+
+function onWebtoonScroll() {
+  if (!wtState.active) return;
+  const now = Date.now();
+  if (now - wtState.lastReportAt > 110) {
+    wtState.lastReportAt = now;
+    reportWebtoonPosition(false);
+  } else if (!wtState.reportTimer) {
+    wtState.reportTimer = setTimeout(function () {
+      wtState.reportTimer = 0;
+      if (wtState.active) {
+        wtState.lastReportAt = Date.now();
+        reportWebtoonPosition(false);
+      }
+    }, 120);
+  }
+  if (!wtState.chapters.size) return;
+  const vh = wtEl.clientHeight || 0;
+  const remainBottom = wtEl.scrollHeight - wtEl.scrollTop - vh;
+  if (wtState.ready && !wtState.appending && !wtState.appendFailed &&
+      remainBottom < Math.max(700, vh * 0.9)) {
+    if (wtState.autoChain < 4) void appendWebtoonNext(false);
+  } else if (remainBottom > 1200) {
+    wtState.autoChain = 0;
+  }
+  if (wtState.ready && !wtState.prepending &&
+      Date.now() - wtState.enteredAt > 800 &&
+      wtEl.scrollTop < 320) {
+    void prependWebtoonPrev();
+  }
+}
+
+function webtoonScrollBy(delta) {
+  if (!wtState.active) return;
+  const vh = wtEl.clientHeight || 0;
+  const target = Math.max(0, Math.min(wtEl.scrollHeight - vh, wtEl.scrollTop + delta));
+  try {
+    wtEl.scrollTo({ top: target, behavior: 'smooth' });
+  } catch (e) {
+    wtEl.scrollTop = target;
+  }
+}
+
+function webtoonStepChapter(dir) {
+  if (!wtState.active || !wtState.chapters.size) return;
+  let from = wtState.currentIndex;
+  if (from < 0 && wtState.chapters.size) {
+    from = Math.min.apply(null, Array.from(wtState.chapters.keys()));
+  }
+  const target = webtoonNeighbor(from, dir);
+  if (target < 0) return;
+  webtoonScrollToIndex(target, 0);
+}
+
+function webtoonChapterEdge(toEnd) {
+  if (!wtState.active || !wtState.chapters.size) return;
+  const idx = wtState.currentIndex >= 0
+    ? wtState.currentIndex
+    : Math.min.apply(null, Array.from(wtState.chapters.keys()));
+  const ch = wtState.chapters.get(idx);
+  if (!ch) return;
+  const vh = wtEl.clientHeight || 0;
+  const top = toEnd
+    ? Math.max(0, ch.el.offsetTop + ch.el.offsetHeight - vh)
+    : ch.el.offsetTop;
+  try {
+    wtEl.scrollTo({ top: top, behavior: 'smooth' });
+  } catch (e) {
+    wtEl.scrollTop = top;
+  }
+}
+
+function updateAutoScrollPanel() {
+  const valueEl = document.getElementById('fp-speed-value');
+  if (valueEl) valueEl.textContent = String(autoScrollSpeed);
+  const buttons = document.querySelectorAll('#sp-autoscroll button');
+  for (let i = 0; i < buttons.length; i++) {
+    buttons[i].classList.toggle(
+      'active',
+      buttons[i].getAttribute('data-auto') === (autoScrollOn ? 'on' : 'off')
+    );
+  }
+  const pillText = document.getElementById('auto-pill-text');
+  if (pillText) pillText.textContent = '自动滚动 ' + autoScrollSpeed + ' · 点击暂停';
+  document.body.classList.toggle('auto-scrolling', autoScrollOn);
+}
+
+// 滚到内容底部时判断是否还有后文：能自动衔接的让衔接继续，否则停下。
+function autoScrollAtEnd() {
+  if (!wtState.chapters.size) return true;
+  if (wtState.appending || wtState.prepending) return false;
+  if (wtState.appendFailed) return true;
+  const keys = Array.from(wtState.chapters.keys());
+  const last = Math.max.apply(null, keys);
+  const next = webtoonNeighbor(last, 1);
+  if (next < 0 || wtState.chapters.has(next)) return true;
+  if (wtState.autoChain >= 4) return true;
+  void appendWebtoonNext(false);
+  return false;
+}
+
+function autoScrollTick(ts) {
+  autoScrollRaf = 0;
+  if (!autoScrollOn || !wtState.active || !webtoonMode) {
+    if (autoScrollOn) stopAutoScroll();
+    return;
+  }
+  if (!autoScrollLastTs) autoScrollLastTs = ts;
+  let dt = (ts - autoScrollLastTs) / 1000;
+  autoScrollLastTs = ts;
+  if (!(dt > 0)) dt = 0;
+  if (dt > 0.1) dt = 0.1; // 标签页被节流后回来时不要一次跳很远
+  const maxTop = Math.max(0, wtEl.scrollHeight - wtEl.clientHeight);
+  if (Math.abs(wtEl.scrollTop - autoScrollPos) > 2) autoScrollPos = wtEl.scrollTop;
+  autoScrollPos += autoScrollSpeed * dt;
+  if (autoScrollPos >= maxTop) {
+    autoScrollPos = maxTop;
+    if (wtEl.scrollTop !== maxTop) wtEl.scrollTop = maxTop;
+    if (autoScrollAtEnd()) {
+      stopAutoScroll();
+      return;
+    }
+  } else {
+    // scrollTop 会量化到整数像素，用浮点累计避免每帧丢小数导致速度失真
+    wtEl.scrollTop = autoScrollPos;
+  }
+  autoScrollRaf = requestAnimationFrame(autoScrollTick);
+}
+
+function startAutoScroll() {
+  if (autoScrollOn || !webtoonMode || !wtState.active) return;
+  autoScrollOn = true;
+  autoScrollLastTs = 0;
+  autoScrollPos = wtEl.scrollTop;
+  updateAutoScrollPanel();
+  if (!autoScrollRaf) autoScrollRaf = requestAnimationFrame(autoScrollTick);
+}
+
+function stopAutoScroll() {
+  if (!autoScrollOn && !autoScrollRaf) return;
+  autoScrollOn = false;
+  if (autoScrollRaf) {
+    cancelAnimationFrame(autoScrollRaf);
+    autoScrollRaf = 0;
+  }
+  autoScrollLastTs = 0;
+  updateAutoScrollPanel();
+}
+
+function setAutoScroll(enable) {
+  if (enable) {
+    if (!webtoonMode || !wtState.active) return;
+    startAutoScroll();
+  } else {
+    stopAutoScroll();
+  }
+  updateAutoScrollPanel();
+}
+
+function changeAutoScrollSpeed(delta) {
+  const next = Math.max(AUTO_SCROLL_MIN, Math.min(AUTO_SCROLL_MAX, autoScrollSpeed + delta));
+  if (next === autoScrollSpeed) {
+    updateAutoScrollPanel();
+    return;
+  }
+  autoScrollSpeed = next;
+  updateAutoScrollPanel();
+  post({ type: 'setting', key: 'autoScrollSpeed', value: autoScrollSpeed });
+}
+
+function updateModePanel() {
+  const buttons = document.querySelectorAll('#sp-mode button');
+  for (let i = 0; i < buttons.length; i++) {
+    buttons[i].classList.toggle(
+      'active',
+      buttons[i].getAttribute('data-mode') === (webtoonMode ? 'webtoon' : 'paged')
+    );
+  }
+  updateAutoScrollPanel();
+}
+
+wtEl.addEventListener('scroll', onWebtoonScroll, { passive: true });
+wtEl.addEventListener('wheel', function () {
+  wtState.autoChain = 0;
+  if (autoScrollOn) stopAutoScroll();
+}, { passive: true });
+wtEl.addEventListener('pointerdown', function () {
+  if (autoScrollOn) stopAutoScroll();
+}, { passive: true });
 
 function updateFontPanel() {
   document.getElementById('fp-size-value').textContent = String(Math.round(fontSizePx));
@@ -434,6 +1324,7 @@ function updateFontPanel() {
   for (var i = 0; i < buttons.length; i++) {
     buttons[i].classList.toggle('active', buttons[i].getAttribute('data-spread') === spreadMode);
   }
+  updateModePanel();
 }
 
 function changeFontSize(delta) {
@@ -545,6 +1436,35 @@ for (var i = 0; i < spreadButtons.length; i++) {
     setSpread(this.getAttribute('data-spread'));
   });
 }
+var modeButtons = document.querySelectorAll('#sp-mode button');
+for (var m = 0; m < modeButtons.length; m++) {
+  modeButtons[m].addEventListener('click', function (event) {
+    event.stopPropagation();
+    setReaderMode(this.getAttribute('data-mode'));
+  });
+}
+var autoButtons = document.querySelectorAll('#sp-autoscroll button');
+for (var a = 0; a < autoButtons.length; a++) {
+  autoButtons[a].addEventListener('click', function (event) {
+    event.stopPropagation();
+    setAutoScroll(this.getAttribute('data-auto') === 'on');
+  });
+}
+document.getElementById('fp-speed-minus').addEventListener('click', function (event) {
+  event.stopPropagation();
+  changeAutoScrollSpeed(-AUTO_SCROLL_STEP);
+});
+document.getElementById('fp-speed-plus').addEventListener('click', function (event) {
+  event.stopPropagation();
+  changeAutoScrollSpeed(AUTO_SCROLL_STEP);
+});
+document.getElementById('auto-pill').addEventListener('click', function (event) {
+  event.stopPropagation();
+  stopAutoScroll();
+});
+document.getElementById('auto-pill').addEventListener('pointerdown', function (event) {
+  event.stopPropagation();
+});
 settingsPanelEl.addEventListener('pointerdown', function (event) {
   event.stopPropagation();
 });
@@ -569,7 +1489,10 @@ document.getElementById('reader-topbar').addEventListener('pointerdown', functio
 });
 
 window.addEventListener('error', function (event) {
-  post({ type: 'js-error', message: String(event.message || event.error) });
+  var message = String(event.message || event.error);
+  // 浏览器对 ResizeObserver 回调重排给出的良性提示，不是脚本错误
+  if (/ResizeObserver loop/.test(message)) return;
+  post({ type: 'js-error', message: message });
 });
 window.addEventListener('unhandledrejection', function (event) {
   var reason = event.reason;
@@ -645,6 +1568,33 @@ function handleKey(event) {
     event.preventDefault();
     return;
   }
+  if (webtoonMode) {
+    if (autoScrollOn && (key === 'ArrowDown' || key === 'ArrowUp' ||
+        key === 'ArrowLeft' || key === 'ArrowRight' || key === 'PageDown' ||
+        key === 'PageUp' || key === ' ' || key === 'Home' || key === 'End')) {
+      stopAutoScroll();
+    }
+    if (key === 'ArrowDown' || key === 'PageDown' || (key === ' ' && !event.shiftKey)) {
+      webtoonScrollBy((wtEl.clientHeight || 600) * 0.85);
+      event.preventDefault();
+    } else if (key === 'ArrowUp' || key === 'PageUp' || (key === ' ' && event.shiftKey)) {
+      webtoonScrollBy(-(wtEl.clientHeight || 600) * 0.85);
+      event.preventDefault();
+    } else if (key === 'ArrowRight') {
+      webtoonStepChapter(1);
+      event.preventDefault();
+    } else if (key === 'ArrowLeft') {
+      webtoonStepChapter(-1);
+      event.preventDefault();
+    } else if (key === 'Home') {
+      webtoonChapterEdge(false);
+      event.preventDefault();
+    } else if (key === 'End') {
+      webtoonChapterEdge(true);
+      event.preventDefault();
+    }
+    return;
+  }
   var forward = key === 'ArrowRight' || key === 'ArrowDown' ||
     key === 'PageDown' || (key === ' ' && !event.shiftKey);
   var backward = key === 'ArrowLeft' || key === 'ArrowUp' ||
@@ -665,6 +1615,7 @@ function handleKey(event) {
 }
 
 function handleClick(event, win) {
+  if (webtoonMode) return;
   if (!event || !win) return;
   try {
     var selection = win.getSelection && win.getSelection();
@@ -681,6 +1632,7 @@ function handleClick(event, win) {
 }
 
 function handleWheel(event) {
+  if (webtoonMode) return;
   if (!event) return;
   var delta = event.deltaY || 0;
   if (Math.abs(delta) < 4) return;
@@ -759,6 +1711,7 @@ function progressLabelFor(frac) {
 
 progressSlider.addEventListener('input', function () {
   draggingProgress = true;
+  if (autoScrollOn) stopAutoScroll();
   showTopbar();
   var frac = Number(progressSlider.value) / 1000;
   progressSlider.style.setProperty('--fill', (frac * 100) + '%');
@@ -779,9 +1732,15 @@ progressSlider.addEventListener('change', function () {
           index: 0,
           fraction: local > 0 ? local : null
         });
+      } else if (webtoonMode) {
+        webtoonScrollToIndex(webtoonFractionToPosition(local).index,
+          webtoonFractionToPosition(local).local);
       } else {
         Promise.resolve(view.goToFraction(local)).catch(function () {});
       }
+    } else if (webtoonMode) {
+      var pos = webtoonFractionToPosition(frac);
+      webtoonScrollToIndex(pos.index, pos.local);
     } else {
       Promise.resolve(view.goToFraction(frac)).catch(function () {});
     }
@@ -828,6 +1787,7 @@ function renderToc() {
   var book = view && view.book;
   var source = (book && (book.toc || (book.nav && book.nav.toc))) || [];
   collectToc(source, 0);
+  buildTocIndexMap();
   if (!tocListEl) return;
   tocListEl.textContent = '';
   if (volumeCount > 1) {
@@ -877,7 +1837,20 @@ function renderToc() {
       btn.addEventListener('click', function (event) {
         event.stopPropagation();
         setTocPanel(false);
-        if (view) Promise.resolve(view.goTo(entry.href)).catch(function () {});
+        if (!view) return;
+        if (webtoonMode) {
+          if (autoScrollOn) stopAutoScroll();
+          try {
+            var resolved = view.book && view.book.resolveHref
+              ? view.book.resolveHref(entry.href)
+              : null;
+            if (resolved && typeof resolved.index === 'number' && resolved.index >= 0) {
+              webtoonScrollToIndex(resolved.index, 0);
+              return;
+            }
+          } catch (e) {}
+        }
+        Promise.resolve(view.goTo(entry.href)).catch(function () {});
       });
       tocListEl.appendChild(btn);
     })(tocEntries[i], i);
@@ -927,6 +1900,15 @@ async function boot() {
   bookTitle = title ? String(title) : '';
   updateTopbarTitle();
   if (view.isFixedLayout) document.body.classList.add('fixed-layout');
+  ensureWebtoonProgress();
+  let detectedComic = false;
+  if (!view.isFixedLayout) {
+    statusEl.textContent = '正在识别书籍类型…';
+    try { detectedComic = await detectComicBook(); } catch (e) { detectedComic = false; }
+  }
+  // 漫画书标记同时用于自动进入条漫和翻页模式下按图片铺满页面
+  document.body.classList.toggle('comic-book', detectedComic);
+  if (!modeExplicit) webtoonMode = detectedComic;
   updateFontPanel();
   post({
     type: 'meta',
@@ -939,17 +1921,29 @@ async function boot() {
   if (view.renderer && typeof view.renderer.setStyles === 'function') {
     try { view.renderer.setStyles(buildReaderStyles()); } catch (e) {}
   }
-  applySpreadLayout(true);
+  applyWebtoonStyles();
 
-  // foliate-js does not position the renderer inside open(); without an
-  // explicit goTo the first page only appears after the first click.
-  var target = Math.min(startIndex, Math.max(0, totalSections - 1));
-  try { await view.goTo(target); } catch (e) { /* keep the renderer's own position */ }
-  if (restoreFraction > 0) {
-    try { await view.goToFraction(restoreFraction); } catch (e) { /* stay at chapter start */ }
-  }
-  if (view.renderer && typeof view.renderer.setStyles === 'function') {
-    try { view.renderer.setStyles(buildReaderStyles()); } catch (e) {}
+  if (webtoonMode) {
+    statusEl.textContent = '正在排版…';
+    var wtStart = {
+      index: Math.min(startIndex, Math.max(0, totalSections - 1)),
+      local: 0,
+    };
+    if (restoreFraction > 0) wtStart = webtoonFractionToPosition(restoreFraction);
+    var wtOk = await activateWebtoon(wtStart.index, wtStart.local);
+    if (!wtOk) throw new Error('条漫模式无法加载该章节');
+  } else {
+    applySpreadLayout(true);
+    // foliate-js does not position the renderer inside open(); without an
+    // explicit goTo the first page only appears after the first click.
+    var target = Math.min(startIndex, Math.max(0, totalSections - 1));
+    try { await view.goTo(target); } catch (e) { /* keep the renderer's own position */ }
+    if (restoreFraction > 0) {
+      try { await view.goToFraction(restoreFraction); } catch (e) { /* stay at chapter start */ }
+    }
+    if (view.renderer && typeof view.renderer.setStyles === 'function') {
+      try { view.renderer.setStyles(buildReaderStyles()); } catch (e) {}
+    }
   }
 
   document.getElementById('zone-left').addEventListener('click', function () { turn(-1); });
