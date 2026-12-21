@@ -5,6 +5,7 @@
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "js_runtime_host.h"
 #include "webview_host.h"
 
 namespace {
@@ -102,6 +103,16 @@ bool FlutterWindow::OnCreate() {
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
                  result) { HandleWebviewCall(call, std::move(result)); });
 
+  js_runtime_host_ = std::make_unique<JsRuntimeHost>();
+  js_runtime_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "dbooks/js_runtime",
+          &flutter::StandardMethodCodec::GetInstance());
+  js_runtime_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) { HandleJsRuntimeCall(call, std::move(result)); });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
   });
@@ -122,6 +133,13 @@ void FlutterWindow::OnDestroy() {
   if (webview_host_) {
     webview_host_->SetMessageHandler(nullptr);
     webview_host_.reset();
+  }
+  if (js_runtime_channel_) {
+    js_runtime_channel_->SetMethodCallHandler(nullptr);
+    js_runtime_channel_.reset();
+  }
+  if (js_runtime_host_) {
+    js_runtime_host_.reset();
   }
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -192,6 +210,78 @@ void FlutterWindow::HandleWebviewCall(
     return;
   }
   result->Success();
+}
+
+void FlutterWindow::HandleJsRuntimeCall(
+    const flutter::MethodCall<flutter::EncodableValue>& call,
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  const auto* arguments = std::get_if<flutter::EncodableMap>(call.arguments());
+  const flutter::EncodableMap empty;
+  const flutter::EncodableMap& args = arguments ? *arguments : empty;
+  const std::string& method = call.method_name();
+
+  if (method == "ensure") {
+    if (!js_runtime_host_) {
+      result->Error("unavailable", "JS runtime host is not available");
+      return;
+    }
+    auto shared_result = std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(
+        std::move(result));
+    js_runtime_host_->EnsureCreated(
+        GetHandle(), [shared_result](bool ok, const std::string& error) {
+          if (ok) {
+            shared_result->Success();
+          } else {
+            shared_result->Error("init_failed", error);
+          }
+        });
+    return;
+  }
+
+  if (method == "evaluateRule") {
+    if (!js_runtime_host_) {
+      result->Error("unavailable", "JS runtime host is not available");
+      return;
+    }
+    const std::string script = StringArg(args, "script");
+    if (script.empty()) {
+      result->Error("bad_args", "script is required");
+      return;
+    }
+    // Wrap the script into the JSON envelope the host expects, escaping it.
+    std::string escaped;
+    escaped.reserve(script.size() + 16);
+    for (const char c : script) {
+      switch (c) {
+        case '\\': escaped += "\\\\"; break;
+        case '"': escaped += "\\\""; break;
+        case '\n': escaped += "\\n"; break;
+        case '\r': escaped += "\\r"; break;
+        case '\t': escaped += "\\t"; break;
+        default: escaped += c; break;
+      }
+    }
+    const std::string envelope = "{\"script\":\"" + escaped + "\"}";
+    auto shared_result = std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(
+        std::move(result));
+    js_runtime_host_->EvaluateJson(
+        envelope,
+        [shared_result](const std::string& json, const std::string& error) {
+          if (!error.empty()) {
+            shared_result->Error("eval_failed", error);
+          } else {
+            shared_result->Success(json);
+          }
+        });
+    return;
+  }
+
+  if (method == "dispose") {
+    result->Success();
+    return;
+  }
+
+  result->NotImplemented();
 }
 
 void FlutterWindow::SetFullscreen(bool enable) {

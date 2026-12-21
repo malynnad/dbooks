@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 
 import 'app_interactions.dart';
 import 'app_ui.dart';
+import 'book_source.dart';
+import 'book_source_page.dart';
 import 'bookmark_library_page.dart';
 import 'catalog.dart';
 import 'dock_layout.dart';
@@ -70,6 +72,31 @@ class MyPage extends StatelessWidget {
                       onTap: () => openHistory(context),
                     ),
                   if (onOpenHistory != null) const SizedBox(height: 14),
+                  FutureBuilder<BookSourceStore>(
+                    future: BookSourceStore.shared(),
+                    builder: (context, snapshot) {
+                      final store = snapshot.data;
+                      return FeatureEntry(
+                        key: const ValueKey('my-book-sources'),
+                        title: '书源管理',
+                        subtitle: switch (store) {
+                          null => '导入阅读3书源，配置在线搜索来源',
+                          _ when store.isEmpty => '还没有书源，点此导入',
+                          _ => '${store.length} 个书源 · ${store.enabledCount} 个已启用',
+                        },
+                        icon: CupertinoIcons.cloud_download,
+                        onTap: store == null
+                            ? null
+                            : () => pushNovelPage<void>(
+                                context,
+                                BookSourcePage(state: state, store: store),
+                                reduceMotion: state.reduceMotion,
+                                slot: 'book-sources',
+                              ),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 14),
                   ActiveListenableBuilder(
                     listenable: state.bookmarkChanges,
                     builder: (context) {

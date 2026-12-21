@@ -11,6 +11,7 @@
 #include "win32_window.h"
 
 class WebviewHost;
+class JsRuntimeHost;
 
 // A window that does nothing but host a Flutter view.
 class FlutterWindow : public Win32Window {
@@ -28,6 +29,10 @@ class FlutterWindow : public Win32Window {
 
  private:
   void HandleWebviewCall(
+      const flutter::MethodCall<flutter::EncodableValue>& call,
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
+
+  void HandleJsRuntimeCall(
       const flutter::MethodCall<flutter::EncodableValue>& call,
       std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
 
@@ -58,6 +63,11 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<WebviewHost> webview_host_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       webview_channel_;
+
+  // Hidden WebView2 instance for synchronous Legado JS rule execution.
+  std::unique_ptr<JsRuntimeHost> js_runtime_host_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      js_runtime_channel_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_
