@@ -22,6 +22,7 @@ import 'book_sync.dart';
 import 'catalog.dart';
 import 'cloud_sources.dart';
 import 'dock_layout.dart';
+import 'epub_workshop_page.dart';
 import 'glass_choices.dart';
 import 'library_state.dart';
 import 'library_toolbar.dart';
@@ -57,7 +58,7 @@ const _localRowGlassAction = bool.fromEnvironment(
 
 class LocalLibraryController extends ChangeNotifier {
   void Function(BuildContext)? importMenu;
-  VoidCallback? importBooks, batchOrganize;
+  VoidCallback? importBooks, batchOrganize, makeEpub;
   VoidCallback? search, refresh;
   bool importing = false;
   void changed() => notifyListeners();
@@ -351,6 +352,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     _controller.importMenu = _importMenu;
     _controller.importBooks = _importBooks;
     _controller.batchOrganize = _batchOrganize;
+    _controller.makeEpub = _makeEpub;
     _importer.addListener(_importChanged);
     // Keep data invalidation cheap even while this retained tab is offstage.
     // Import progress, keyboard and viewport changes reuse the ordered books.
@@ -430,6 +432,20 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
       context,
       books: widget.books,
       library: widget.state,
+    );
+    if (mounted) _reload();
+  }
+
+  Future<void> _makeEpub() async {
+    _searchFocus.unfocus();
+    await pushNovelPage<void>(
+      context,
+      EpubWorkshopPage(
+        books: widget.books,
+        library: widget.state,
+        importer: _importer,
+      ),
+      reduceMotion: widget.state.reduceMotion,
     );
     if (mounted) _reload();
   }

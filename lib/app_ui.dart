@@ -32,6 +32,7 @@ import 'scroll_edge_blur.dart';
 import 'route_identity.dart';
 import 'dock_layout.dart';
 import 'control_material_scope.dart';
+import 'window_chrome.dart';
 
 export 'scroll_edge_blur.dart' show ProgressiveBlur, ScrollEdgeProfile;
 export 'loading_ui.dart';
@@ -422,16 +423,21 @@ class ArchiveHeaderBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) => SizedBox(
     height: 48,
-    child: CustomMultiChildLayout(
-      delegate: _ArchiveHeaderLayout(),
-      children: [
-        LayoutId(id: 'leading', child: leading),
-        LayoutId(id: 'title', child: title),
-        LayoutId(
-          id: 'actions',
-          child: Row(mainAxisSize: MainAxisSize.min, children: actions),
-        ),
-      ],
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onPanStart: (_) => unawaited(WindowChrome.drag()),
+      onDoubleTap: () => unawaited(WindowChrome.toggleMaximize()),
+      child: CustomMultiChildLayout(
+        delegate: _ArchiveHeaderLayout(),
+        children: [
+          LayoutId(id: 'leading', child: leading),
+          LayoutId(id: 'title', child: title),
+          LayoutId(
+            id: 'actions',
+            child: Row(mainAxisSize: MainAxisSize.min, children: actions),
+          ),
+        ],
+      ),
     ),
   );
 }
@@ -514,6 +520,19 @@ class FrostedHeader extends StatelessWidget {
                 child: ColoredBox(color: Theme.of(context).colorScheme.surface),
               ),
             ),
+          // Top-edge drag strip for subpages without window control buttons.
+          // Stops before the feather so scrollable content below stays clickable.
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            height: statusHeight + toolbarHeight + extraHeight,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanStart: (_) => unawaited(WindowChrome.drag()),
+              onDoubleTap: () => unawaited(WindowChrome.toggleMaximize()),
+            ),
+          ),
           Positioned(
             top: statusHeight,
             left: padding.left + 24,

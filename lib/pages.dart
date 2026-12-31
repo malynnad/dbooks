@@ -684,6 +684,11 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
       2 => _localLibrary.importBooks,
       _ => null,
     };
+    final makeEpub = switch (_tab) {
+      1 => _shelfLibrary.makeEpub,
+      2 => _localLibrary.makeEpub,
+      _ => null,
+    };
     return SizedBox(
       height: _homeTopBarHeight,
       child: Row(
@@ -743,6 +748,13 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
               icon: CupertinoIcons.arrow_down_doc,
               label: '导入书籍',
               onPressed: importBooks,
+            ),
+          if (makeEpub != null)
+            GlassIconButton(
+              key: const ValueKey('topbar-make-epub'),
+              icon: CupertinoIcons.doc_text_fill,
+              label: '制作 EPUB',
+              onPressed: makeEpub,
             ),
           const SizedBox(width: 8),
           Container(
