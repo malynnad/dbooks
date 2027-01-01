@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:archive/archive_io.dart';
 import 'package:xml/xml.dart' as xml;
@@ -150,6 +151,7 @@ Future<EpubWorkshopResult> buildWorkshopEpub(
     final cover = await _prepareCover(meta.coverPath);
     if (cover != null) {
       addBytes('OEBPS/cover.${cover.ext}', cover.bytes);
+      addBytes('OEBPS/cover.xhtml', utf8.encode(_coverXhtml(cover)));
     }
 
     for (var i = 0; i < paths.length; i++) {
@@ -597,18 +599,39 @@ Future<_Cover?> _prepareCover(String? path) async {
     throw const FormatException('封面图片不存在，请重新选择');
   }
   final ext = file.path.split('.').last.toLowerCase();
-  final mime = switch (ext) {
-    'jpg' || 'jpeg' => 'image/jpeg',
+  if (ext != 'jpg' && ext != 'jpeg' && ext != 'png' &&
+      ext != 'webp' && ext != 'gif') {
+    throw const FormatException('封面仅支持 JPG、PNG、WebP、GIF 图片');
+  }
+  var bytes = await file.readAsBytes();
+  var targetExt = ext == 'jpeg' ? 'jpg' : ext;
+  var mime = switch (targetExt) {
+    'jpg' => 'image/jpeg',
     'png' => 'image/png',
     'webp' => 'image/webp',
     'gif' => 'image/gif',
-    _ => throw const FormatException('封面仅支持 JPG、PNG、WebP、GIF 图片'),
+    _ => 'image/jpeg',
   };
-  return _Cover(
-    ext: ext == 'jpeg' ? 'jpg' : ext,
-    mime: mime,
-    bytes: await file.readAsBytes(),
-  );
+  // WebP / GIF 在部分手机端阅读器里无法识别封面，统一转为 PNG 提高兼容性。
+  if (targetExt == 'webp' || targetExt == 'gif') {
+    try {
+      final codec = await ui.instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      final encoded =
+          await frame.image.toByteData(format: ui.ImageByteFormat.png);
+      frame.image.dispose();
+      codec.dispose();
+      final data = encoded?.buffer.asUint8List();
+      if (data != null && data.isNotEmpty) {
+        bytes = data;
+        targetExt = 'png';
+        mime = 'image/png';
+      }
+    } catch (_) {
+      // 转换失败时保留原图片格式。
+    }
+  }
+  return _Cover(ext: targetExt, mime: mime, bytes: bytes);
 }
 
 String _escape(String value) =>
@@ -681,6 +704,8 @@ String _chapterXhtml(String chapterTitle, String body) {
   return buffer.toString();
 }
 
+/// 扁平目录：每个输入文件不再单独嵌套成「卷名 / N 项」分组，
+/// 避免手机端目录把卷名显示成一条额外条目。
 String _navXhtml(List<_ChapterRef> chapters, String language) {
   final buffer = StringBuffer()
     ..write('<?xml version="1.0" encoding="utf-8"?>\n')
@@ -692,24 +717,27 @@ String _navXhtml(List<_ChapterRef> chapters, String language) {
       '<head>\n<meta charset="utf-8"/>\n<title>目录</title>\n'
       '</head>\n<body>\n<nav epub:type="toc" id="toc">\n<h1>目录</h1>\n<ol>\n',
     );
-  var current = '';
-  var opened = false;
   for (final chapter in chapters) {
-    if (chapter.volume != current) {
-      if (opened) buffer.write('</ol></li>\n');
-      current = chapter.volume;
-      buffer.write('<li><span>${_escape(current)}</span>\n<ol>\n');
-      opened = true;
-    }
     final label = chapter.title.trim().isEmpty ? '正文' : chapter.title;
     buffer.write(
       '<li><a href="${_escapeAttr(chapter.href)}">${_escape(label)}</a></li>\n',
     );
   }
-  if (opened) buffer.write('</ol></li>\n');
   buffer.write('</ol>\n</nav>\n</body>\n</html>\n');
   return buffer.toString();
 }
+
+String _coverXhtml(_Cover cover) =>
+    '<?xml version="1.0" encoding="utf-8"?>\n'
+    '<!DOCTYPE html>\n'
+    '<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="zh-CN" lang="zh-CN">\n'
+    '<head>\n<meta charset="utf-8"/>\n<title>封面</title>\n'
+    '<style>html,body{margin:0;padding:0;height:100%;}'
+    'body{display:flex;align-items:center;justify-content:center;background:#fff;}'
+    'img{max-width:100%;max-height:100%;object-fit:contain;}</style>\n'
+    '</head>\n<body>\n'
+    '<img src="cover.${cover.ext}" alt="封面"/>\n'
+    '</body>\n</html>\n';
 
 String _packageOpf(
   EpubWorkshopMeta meta,
@@ -753,7 +781,9 @@ String _packageOpf(
   if (cover != null) {
     buffer.write(
       '    <item id="cover-image" href="cover.${cover.ext}" '
-      'media-type="${_escapeAttr(cover.mime)}" properties="cover-image"/>\n',
+      'media-type="${_escapeAttr(cover.mime)}" properties="cover-image"/>\n'
+      '    <item id="cover-page" href="cover.xhtml" '
+      'media-type="application/xhtml+xml"/>\n',
     );
   }
   for (final chapter in chapters) {
@@ -769,10 +799,22 @@ String _packageOpf(
     );
   }
   buffer.write('  </manifest>\n  <spine>\n');
+  // linear="no"：封面页可被阅读器识别，但不进入主线章节（合并 EPUB 时也会被忽略）。
+  if (cover != null) {
+    buffer.write('    <itemref idref="cover-page" linear="no"/>\n');
+  }
   for (final chapter in chapters) {
     buffer.write('    <itemref idref="${chapter.id}"/>\n');
   }
-  buffer.write('  </spine>\n</package>\n');
+  buffer.write('  </spine>\n');
+  if (cover != null) {
+    buffer.write(
+      '  <guide>\n'
+      '    <reference type="cover" title="封面" href="cover.xhtml"/>\n'
+      '  </guide>\n',
+    );
+  }
+  buffer.write('</package>\n');
   return buffer.toString();
 }
 

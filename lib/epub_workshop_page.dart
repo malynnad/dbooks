@@ -788,7 +788,7 @@ class _EpubWorkshopPageState extends State<EpubWorkshopPage> {
               AppText('书籍封面', style: TextStyle(fontWeight: FontWeight.w600)),
               const SizedBox(height: 4),
               AppText(
-                _coverPath == null ? '未设置，将使用第一卷的封面' : '已选择封面图片',
+                _coverPath == null ? '未设置，导出文件中不含封面' : '已选择封面图片',
                 style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
               ),
               const SizedBox(height: 10),
